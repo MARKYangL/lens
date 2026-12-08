@@ -1,0 +1,58 @@
+// End-to-end check in a real browser (Playwright + Chromium).
+//   1. every filter compiles and renders without errors
+//   2. the GPU blur + Sobel output matches the CPU reference
+// Usage: serve the folder (npm run serve), then  BASE=http://localhost:8000 npm run e2e
+import { createRequire } from "node:module";
+const { chromium } = createRequire(import.meta.url)("playwright");
+import { FILTER_ORDER } from "../src/filters.js";
+
+const BASE = process.env.BASE || "http://localhost:8000";
+const SHOTS = process.env.SHOTS; // optional folder for screenshots
+
+const browser = await chromium.launch({ args: ["--use-gl=angle", "--use-angle=swiftshader", "--enable-unsafe-swiftshader"] });
+const page = await browser.newPage({ viewport: { width: 1440, height: 1000 } });
+const errors = [];
+page.on("pageerror", (e) => errors.push(e.message));
+page.on("console", (m) => m.type() === "error" && errors.push(m.text()));
+
+let failed = false;
+const check = (ok, msg) => { console.log(`${ok ? "ok  " : "FAIL"} ${msg}`); if (!ok) failed = true; };
+
+for (const id of FILTER_ORDER) {
+  await page.goto(`${BASE}/?f=${id}#${id}`); // the query forces a full reload
+  await page.waitForTimeout(700);
+  // the output must not be blank, and nothing may have thrown
+  // read the canvas inside a frame callback, right after the app has drawn
+  // (the drawing buffer is cleared once the frame is presented)
+  const nonBlank = await page.evaluate(() => new Promise((resolve) => requestAnimationFrame(() => {
+    const c = document.createElement("canvas"), v = document.querySelector("#view");
+    c.width = 64; c.height = 36;
+    const x = c.getContext("2d");
+    x.drawImage(v, 0, 0, 64, 36);
+    const d = x.getImageData(0, 0, 64, 36).data;
+    let sum = 0;
+    for (let i = 0; i < d.length; i += 4) sum += d[i] + d[i + 1] + d[i + 2];
+    resolve(sum > 0);
+  })));
+  check(nonBlank && errors.length === 0, `filter "${id}" renders` + (errors.length ? ": " + errors.join(" | ") : ""));
+  if (SHOTS) await page.locator("#stage").screenshot({ path: `${SHOTS}/${id}.png` });
+  errors.length = 0;
+}
+
+await page.goto(`${BASE}/?bench#canny`);
+await page.waitForTimeout(800);
+await page.click("#bench");
+await page.waitForFunction(() => window.__lensBenchmark, null, { timeout: 60000 });
+const r = await page.evaluate(() => window.__lensBenchmark);
+console.log(`     ${r.width}×${r.height}: CPU ${r.cpuMs.toFixed(1)} ms, GPU ${r.gpuMs.toFixed(2)} ms, ${r.speedup.toFixed(1)}×`);
+check(r.diff.mean < 1 && r.diff.max <= 8, `GPU matches CPU (mean ${r.diff.mean.toFixed(3)}, max ${r.diff.max})`);
+
+// upload: a screenshot of the page itself is a handy test image (1440×1000)
+const png = await page.screenshot();
+await page.setInputFiles("#file", { name: "test.png", mimeType: "image/png", buffer: png });
+await page.waitForTimeout(800);
+const size = await page.evaluate(() => [document.querySelector("#view").width, document.querySelector("#view").height]);
+check(size[0] === 1280 && size[1] === 889 && errors.length === 0, `image upload resizes the pipeline (${size.join("×")})`);
+
+await browser.close();
+process.exit(failed ? 1 : 0);
