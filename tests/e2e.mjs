@@ -2,6 +2,7 @@
 //   1. every filter compiles and renders without errors
 //   2. the GPU blur + Sobel output matches the CPU reference
 //   3. the traffic camera reads plates and measures speeds against the simulator's ground truth
+//   4. on real footage it measures plausible freeway speeds
 // Usage: serve the folder (npm run serve), then  BASE=http://localhost:8000 npm run e2e
 import { createRequire } from "node:module";
 const { chromium } = createRequire(import.meta.url)("playwright");
@@ -65,6 +66,17 @@ check(errors.length === 0, "traffic page runs without errors" + (errors.length ?
 check(t.plates >= 4 && t.platesOk / t.plates >= 0.9, `plate reading ≥ 90% (${t.platesOk}/${t.plates})`);
 check(t.measured >= 4 && t.speedError < 0.03, `speed error < 3% (${(t.speedError * 100).toFixed(2)}%)`);
 if (SHOTS) await page.screenshot({ path: `${SHOTS}/traffic.png` });
+
+// real footage: no ground truth, so check that speeds are plausible for a freeway
+errors.length = 0;
+await page.goto(`${BASE}/traffic.html?src=video&lang=en`);
+await page.waitForFunction(() => window.__traffic && window.__traffic.mode === "video" && window.__traffic.stats.measured >= 6, null, { timeout: 300000, polling: 1000 });
+const v = await page.evaluate(() => window.__traffic.stats);
+const mph = v.medianSpeed / 0.44704;
+console.log(`     real footage: ${v.measured} vehicles, median ${mph.toFixed(1)} mph, ${v.towards} towards / ${v.away} away`);
+check(errors.length === 0, "real footage runs without errors" + (errors.length ? ": " + errors.join(" | ") : ""));
+check(mph > 45 && mph < 80, `median freeway speed is plausible (${mph.toFixed(1)} mph)`);
+if (SHOTS) await page.screenshot({ path: `${SHOTS}/traffic-video.png` });
 
 await browser.close();
 process.exit(failed ? 1 : 0);

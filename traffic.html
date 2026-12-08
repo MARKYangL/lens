@@ -15,7 +15,7 @@
   <link rel="preload" href="fonts/space-grotesk-latin-700-normal.woff2" as="font" type="font/woff2" crossorigin />
   <link rel="stylesheet" href="style.css" />
 </head>
-<body>
+<body class="mode-sim">
   <header class="top">
     <a class="brand" href="./"><span class="dot"></span>Lens</a>
     <nav class="nav"><a href="./" data-t="navFilters">Filters</a><a href="traffic.html" class="on" aria-current="page" data-t="navTraffic">Traffic camera</a></nav>
@@ -35,7 +35,8 @@
         <canvas id="view"></canvas>
         <canvas id="overlay"></canvas>
       </div>
-      <p class="privacy" data-t="privacy">Simulated traffic, generated in your browser. No real vehicles, plates or footage.</p>
+      <p class="privacy sim-only" data-t="privacy">Simulated traffic, generated in your browser. No real vehicles, plates or footage.</p>
+      <p class="privacy video-only"><span data-t="videoNote"></span><br /><span data-t="creditPre"></span><a href="https://commons.wikimedia.org/wiki/File:I495_towards_i270_spur_from_bradley_blvd_20201123_171152609.webm" target="_blank" rel="noopener">“I-495 towards I-270 spur from Bradley Blvd”</a><span data-t="creditBy"></span><a href="https://creativecommons.org/licenses/by/4.0/" target="_blank" rel="noopener">CC BY 4.0</a><span data-t="creditPost"></span></p>
       <p class="error" id="error" hidden></p>
 
       <div class="group logbox">
@@ -46,6 +47,24 @@
     </section>
 
     <aside class="panel">
+      <div class="group">
+        <h2 data-t="source">Source</h2>
+        <div class="seg" id="sources">
+          <button data-src="sim" class="on" data-t="srcSim">Simulation</button>
+          <button data-src="video" data-t="srcVideo">Real footage</button>
+          <button data-src="file" data-t="srcUpload">Your video</button>
+        </div>
+        <input type="file" id="file" accept="video/*" hidden />
+      </div>
+
+      <div class="group video-only">
+        <h2 data-t="calib">Calibration</h2>
+        <p class="hint" id="calib-hint"></p>
+        <label class="row"><span data-t="cycles">Dash cycles between points</span>
+          <select id="cycles"><option>1</option><option>2</option><option selected>3</option><option>4</option></select></label>
+        <div class="btns"><button id="calib-reset" style="grid-column:1/-1" data-t="calibReset">Reset points</button></div>
+      </div>
+
       <div class="group">
         <h2 data-t="view">View</h2>
         <div class="seg" id="views">
@@ -74,12 +93,15 @@
         <h2 data-t="stats">Results</h2>
         <dl class="stats">
           <dt data-t="sVehicles"></dt><dd id="s-veh">0</dd>
-          <dt data-t="sPlates"></dt><dd id="s-plate">–</dd>
-          <dt data-t="sSpeed"></dt><dd id="s-speed">–</dd>
-          <dt data-t="sLane"></dt><dd id="s-lane">–</dd>
+          <dt class="sim-only" data-t="sPlates"></dt><dd class="sim-only" id="s-plate">–</dd>
+          <dt class="sim-only" data-t="sSpeed"></dt><dd class="sim-only" id="s-speed">–</dd>
+          <dt class="sim-only" data-t="sLane"></dt><dd class="sim-only" id="s-lane">–</dd>
+          <dt class="video-only" data-t="sMean"></dt><dd class="video-only" id="s-mean">–</dd>
+          <dt class="video-only" data-t="sDir"></dt><dd class="video-only" id="s-dir">–</dd>
           <dt data-t="sViol"></dt><dd id="s-viol">0</dd>
         </dl>
-        <p class="hint" style="margin:10px 0 0" data-t="statsHint"></p>
+        <p class="hint sim-only" style="margin:10px 0 0" data-t="statsHint"></p>
+        <p class="hint video-only" style="margin:10px 0 0" data-t="statsHintVideo"></p>
       </div>
     </aside>
 
@@ -92,6 +114,7 @@
         <article><h3 data-t="how1t"></h3><p data-t="how1"></p></article>
         <article><h3 data-t="how2t"></h3><p data-t="how2"></p></article>
         <article><h3 data-t="how3t"></h3><p data-t="how3"></p></article>
+        <article><h3 data-t="how4t"></h3><p data-t="how4"></p></article>
       </div>
     </section>
   </main>

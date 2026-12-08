@@ -85,6 +85,15 @@ export function createTracker({ minIou = 0.15, maxMissed = 6 } = {}) {
 
 /* ================================================================ speed & lane */
 
+/** RMS distance of the samples from their least-squares line: small for one steadily moving vehicle. */
+export function fitResidual(samples) {
+  const n = samples.length;
+  if (n < 3) return Infinity;
+  const v = fitSpeed(samples);
+  const mt = samples.reduce((a, s) => a + s.t, 0) / n, mz = samples.reduce((a, s) => a + s.z, 0) / n;
+  return Math.sqrt(samples.reduce((a, s) => a + (s.z - (mz + v * (s.t - mt))) ** 2, 0) / n);
+}
+
 /** Least-squares slope of z over t: the speed, robust to per-frame jitter. */
 export function fitSpeed(samples) {
   const n = samples.length;
@@ -97,15 +106,57 @@ export function fitSpeed(samples) {
   return den > 0 ? num / den : null;
 }
 
+/* ================================================================ calibration */
+
 /**
- * Adds traffic meaning to tracks: distance, live speed, measured speed through the zone
- * and double-line crossings.
- *
- * @param groundZ  screen row → distance (m), groundX: (column, distance) → lateral offset (m)
- * @param scale    mask pixels → camera pixels
+ * Homography from 4 point pairs (image → road plane), by solving the 8×8 linear system
+ * with Gaussian elimination. Returns the 3×3 matrix as 9 numbers, row-major, H[8] = 1.
+ * This is how a fixed roadside camera is calibrated: mark 4 points on the road whose
+ * real positions are known (lane width, dash spacing), and every pixel maps to metres.
  */
-export function createAnalyzer({ groundZ, groundX, zone, doubleLineX, frameH, scale = 1 }) {
+export function homography(src, dst) {
+  const A = [];
+  for (let i = 0; i < 4; i++) {
+    const [x, y] = src[i], [u, v] = dst[i];
+    A.push([x, y, 1, 0, 0, 0, -u * x, -u * y, u]);
+    A.push([0, 0, 0, x, y, 1, -v * x, -v * y, v]);
+  }
+  for (let c = 0; c < 8; c++) {
+    let piv = c;
+    for (let r = c + 1; r < 8; r++) if (Math.abs(A[r][c]) > Math.abs(A[piv][c])) piv = r;
+    if (Math.abs(A[piv][c]) < 1e-12) return null; // three points on a line
+    [A[c], A[piv]] = [A[piv], A[c]];
+    for (let r = 0; r < 8; r++) {
+      if (r === c) continue;
+      const k = A[r][c] / A[c][c];
+      for (let j = c; j < 9; j++) A[r][j] -= k * A[c][j];
+    }
+  }
+  return [...A.map((row, i) => row[8] / row[i]), 1];
+}
+
+export function applyHomography(H, x, y) {
+  const w = H[6] * x + H[7] * y + H[8];
+  return [(H[0] * x + H[1] * y + H[2]) / w, (H[3] * x + H[4] * y + H[5]) / w];
+}
+
+/**
+ * Adds traffic meaning to tracks: distance along the road, live speed, measured speed
+ * through the zone, and double-line crossings.
+ *
+ * Calibration is either a pinhole model (groundZ: screen row → distance, groundX:
+ * (column, distance) → lateral offset) or any mapping toRoad(x, y) → [X, Z] in metres,
+ * e.g. a homography. Vehicles may drive away from the camera or towards it.
+ *
+ * @param scale        mask pixels → camera pixels
+ * @param doubleLineX  lateral position of a no-crossing line, or null for none
+ * @param maxResidual  a zone measurement is rejected when its samples stray further than this
+ *                     (metres, RMS) from a straight line: the track jumped between objects
+ */
+export function createAnalyzer({ groundZ, groundX, toRoad, zone, doubleLineX = null, frameH, frameW = Infinity, scale = 1, edge = 2, maxResidual = 1.0 }) {
+  const road = toRoad || ((x, y) => { const z = groundZ(y); return [groundX(x, z), z]; });
   const state = new Map(); // track id → analysis
+  const inZone = (z) => z >= zone.start && z <= zone.end;
 
   function update(tracks, t) {
     const events = [];
@@ -115,29 +166,35 @@ export function createAnalyzer({ groundZ, groundX, zone, doubleLineX, frameH, sc
       if (tr.missed) continue;
       const b = tr.box;
       const bottom = (b.y1 + 1) * scale, cx = ((b.x0 + b.x1 + 1) / 2) * scale;
-      const touchingEdge = bottom >= frameH - 2 * scale || b.y0 <= 1 || b.x0 <= 1;
+      const touchingEdge = bottom >= frameH - edge * scale || b.y0 <= 1 || b.x0 <= 1 || (b.x1 + 1) * scale >= frameW - edge * scale;
       if (touchingEdge) continue; // partial vehicle: its box does not reach the road contact point
-      const z = groundZ(bottom), x = groundX(cx, z);
+      const [x, z] = road(cx, bottom);
+      if (!Number.isFinite(z)) continue;
       s.z = z; s.x = x;
       s.samples.push({ t, z });
       if (s.samples.length > 20) s.samples.shift();
-      s.speed = fitSpeed(s.samples);
+      const v = fitSpeed(s.samples);
+      s.speed = v == null ? null : Math.abs(v);
 
       if (s.firstZ == null) s.firstZ = z;
 
-      // speed: fit all samples inside the measurement zone, report when the vehicle leaves it
-      if (z >= zone.start && z <= zone.end) s.zoneSamples.push({ t, z });
-      if (s.measured == null && z > zone.end && s.zoneSamples.length >= 5) {
-        const span = s.zoneSamples.at(-1).z - s.zoneSamples[0].z;
+      // speed: fit all samples inside the measurement zone, report once the vehicle has left it
+      if (inZone(z)) s.zoneSamples.push({ t, z });
+      else if (s.measured == null && s.zoneSamples.length >= 5) {
+        const zs = s.zoneSamples.map((p) => p.z);
+        const span = Math.max(...zs) - Math.min(...zs);
         if (span >= 0.6 * (zone.end - zone.start)) {
-          s.measured = fitSpeed(s.zoneSamples);
-          events.push({ type: "speed", id: tr.id, speed: s.measured, t });
+          s.residual = fitResidual(s.zoneSamples);
+          if (s.residual <= maxResidual) {
+            s.measured = Math.abs(fitSpeed(s.zoneSamples));
+            events.push({ type: "speed", id: tr.id, speed: s.measured, t });
+          } else s.measured = NaN; // rejected: never report this track
         }
       }
 
       // lane: which side of the double line. A side counts once 5 samples in a row agree
       // (clear of the line by 25 cm), so box jitter cannot fake a crossing.
-      if (z >= zone.start - 5 && z <= zone.end + 40) {
+      if (doubleLineX != null && z >= zone.start - 5 && z <= zone.end + 40) {
         const d = x - doubleLineX;
         if (Math.abs(d) > 0.25) {
           const side = Math.sign(d);

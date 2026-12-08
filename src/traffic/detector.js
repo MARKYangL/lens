@@ -6,9 +6,15 @@
  *            ─► opening (erode, dilate): removes speckle        [m1, m0]
  *            ─► closing (dilate, erode): fills holes in a car  [m1, m0]
  *            ─► read back to the CPU as a binary mask
+ * Options for real footage: shadow suppression and tolerance to 1-pixel camera shake.
  *
  * The background is updated selectively: fast where the pixel looks like road,
  * very slowly where something is moving, so cars do not "burn in" while passing.
+ *
+ * In real footage, cast shadows would merge vehicles with their neighbours. In full sun a
+ * shadow is lit only by the blue sky, so it is much darker than the road, shifted towards
+ * blue, and smooth (asphalt has no edges, a car body does). Pixels matching all three are
+ * dropped from the mask.
  */
 import { createGL } from "../gl.js";
 
@@ -28,17 +34,44 @@ void main() {
   o = vec4(mix(b, f, a), 1.0);
 }`;
 
-// difference to the background, then a 2×2 max-pool to half resolution
+// difference to the background (minus shadows), then a 2×2 max-pool to half resolution
 const FOREGROUND = `
 uniform sampler2D uFrame, uBg;
-uniform float uThreshold;
+uniform float uThreshold, uShadow, uTolerance;
+float L(ivec2 q) { return luma(T(uFrame, q).rgb); }
+float grad(ivec2 q) {
+  float gx = L(q + ivec2(1, -1)) + 2.0 * L(q + ivec2(1, 0)) + L(q + ivec2(1, 1)) - L(q + ivec2(-1, -1)) - 2.0 * L(q + ivec2(-1, 0)) - L(q + ivec2(-1, 1));
+  float gy = L(q + ivec2(-1, 1)) + 2.0 * L(q + ivec2(0, 1)) + L(q + ivec2(1, 1)) - L(q + ivec2(-1, -1)) - 2.0 * L(q + ivec2(0, -1)) - L(q + ivec2(1, -1));
+  return length(vec2(gx, gy));
+}
+float fg(ivec2 q) {
+  vec3 f = T(uFrame, q).rgb, b = T(uBg, q).rgb;
+  vec3 d = abs(f - b);
+  if (uTolerance > 0.5) {
+    // distance from the range of the background around q: a camera that shakes by a pixel
+    // moves edges (lane markings), but they stay inside that range and are not motion
+    vec3 lo = b, hi = b;
+    for (int j = -1; j <= 1; j++) for (int i = -1; i <= 1; i++) {
+      vec3 n = T(uBg, q + ivec2(i, j)).rgb;
+      lo = min(lo, n); hi = max(hi, n);
+    }
+    d = max(max(lo - f, f - hi), vec3(0.0));
+  }
+  float m = step(uThreshold, max(d.r, max(d.g, d.b)));
+  if (uShadow > 0.5 && m > 0.0) {
+    float ratio = luma(f) / max(luma(b), 1e-3);
+    vec3 cf = f / max(f.r + f.g + f.b, 1e-3), cb = b / max(b.r + b.g + b.b, 1e-3);
+    float darker = step(ratio, 0.85);
+    float bluer = step(-0.005, cf.b - cb.b) * step(cf.r - cb.r, 0.005);
+    float smooth_ = step(grad(q), 0.25);
+    m *= 1.0 - darker * bluer * smooth_;
+  }
+  return m;
+}
 void main() {
   ivec2 p = P() * 2;
   float m = 0.0;
-  for (int j = 0; j < 2; j++) for (int i = 0; i < 2; i++) {
-    vec3 d = abs(T(uFrame, p + ivec2(i, j)).rgb - T(uBg, p + ivec2(i, j)).rgb);
-    m = max(m, step(uThreshold, max(d.r, max(d.g, d.b))));
-  }
+  for (int j = 0; j < 2; j++) for (int i = 0; i < 2; i++) m = max(m, fg(p + ivec2(i, j)));
   o = vec4(vec3(m), 1.0);
 }`;
 
@@ -70,21 +103,30 @@ void main() {
   o = vec4(c, 1.0);
 }`;
 
-export const DEFAULTS = { threshold: 0.09, fast: 0.05, slow: 0.002 };
+export const DEFAULTS = { threshold: 0.09, fast: 0.05, slow: 0.002, shadows: false, jitter: false, close: 3 };
 
 export function createDetector(canvas, width, height) {
   const G = createGL(canvas);
   if (!G) return null;
-  canvas.width = width; canvas.height = height;
-  const mw = width >> 1, mh = height >> 1;
-
+  let mw, mh, mask;
   const frameTex = G.texture();
-  const F = G.target(width, height);
-  let bgA = G.target(width, height, "rgba16f"), bgB = G.target(width, height, "rgba16f");
-  const m0 = G.target(mw, mh), m1 = G.target(mw, mh);
-  const mask = new Uint8Array(mw * mh);
+  const F = G.target(1, 1);
+  let bgA = G.target(1, 1, "rgba16f"), bgB = G.target(1, 1, "rgba16f");
+  const m0 = G.target(1, 1), m1 = G.target(1, 1);
   let initialised = false, frames = 0;
   const opts = { ...DEFAULTS };
+
+  /** Sets the frame size (also the canvas size) and restarts background learning. */
+  function resize(w, h) {
+    width = w; height = h;
+    canvas.width = w; canvas.height = h;
+    mw = w >> 1; mh = h >> 1;
+    [F, bgA, bgB].forEach((t) => G.resizeTarget(t, w, h));
+    [m0, m1].forEach((t) => G.resizeTarget(t, mw, mh));
+    mask = new Uint8Array(mw * mh);
+    initialised = false; frames = 0;
+  }
+  resize(width, height);
 
   /** Processes one frame (canvas, image or video). Returns the mask, row 0 at the top. */
   function process(source) {
@@ -101,11 +143,11 @@ export function createDetector(canvas, width, height) {
     initialised = true;
     frames++;
 
-    G.pass(FOREGROUND, m0, { uFrame: F.tex, uBg: bgA.tex }, { uThreshold: opts.threshold });
+    G.pass(FOREGROUND, m0, { uFrame: F.tex, uBg: bgA.tex }, { uThreshold: opts.threshold, uShadow: opts.shadows ? 1 : 0, uTolerance: opts.jitter ? 1 : 0 });
     G.pass(MORPH, m1, { uTex: m0.tex }, { uRadius: 1, uMode: 0 });
     G.pass(MORPH, m0, { uTex: m1.tex }, { uRadius: 1, uMode: 1 });
-    G.pass(MORPH, m1, { uTex: m0.tex }, { uRadius: 3, uMode: 1 });
-    G.pass(MORPH, m0, { uTex: m1.tex }, { uRadius: 3, uMode: 0 });
+    G.pass(MORPH, m1, { uTex: m0.tex }, { uRadius: opts.close, uMode: 1 });
+    G.pass(MORPH, m0, { uTex: m1.tex }, { uRadius: opts.close, uMode: 0 });
 
     const px = G.read(m0);
     for (let y = 0; y < mh; y++) {
@@ -115,13 +157,27 @@ export function createDetector(canvas, width, height) {
     return mask;
   }
 
+  /** Starts the background model from a known empty-road image instead of learning it. */
+  function seedBackground(image) {
+    G.upload(frameTex, image);
+    G.pass(INGEST, bgA, { uFrame: frameTex });
+    initialised = true;
+    frames = 46;
+  }
+
   /** Draws the camera image, the mask or the background model to the canvas. */
   function present(view = 0) {
     G.pass(VIEW, null, { uFrame: F.tex, uBg: bgA.tex, uMask: m0.tex }, { uView: view });
   }
 
   return {
-    process, present, mask, maskWidth: mw, maskHeight: mh, scale: width / mw, options: opts,
+    process, present, resize, seedBackground, options: opts,
+    get mask() { return mask; },
+    get maskWidth() { return mw; },
+    get maskHeight() { return mh; },
+    get width() { return width; },
+    get height() { return height; },
+    get scale() { return width / mw; },
     /** Frames needed before the background model is trustworthy. */
     get ready() { return frames > 45; },
     reset() { initialised = false; frames = 0; },

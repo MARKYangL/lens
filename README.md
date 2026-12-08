@@ -12,7 +12,7 @@
 - **CPU vs GPU benchmark** on the current frame, with an automatic check that both produce the same pixels.
 - **Live histogram and HUD:** FPS, GPU time (where the browser exposes timer queries), resolution and pass count.
 - **Shareable pipelines.** The whole filter stack lives in the URL, e.g. [`#sobel(strength=2.2,color=1)|thermal`](https://markyangl.github.io/lens/#sobel(strength=2.2,color=1)|thermal).
-- **Zero dependencies and no build step.** Plain ES modules, about 2,500 lines of JavaScript.
+- **Zero dependencies and no build step.** Plain ES modules, about 3,000 lines of JavaScript.
 - **Private by design.** Frames never leave the device.
 
 ## Filters
@@ -33,7 +33,10 @@
 
 ## Traffic camera
 
-[`traffic.html`](https://markyangl.github.io/lens/traffic.html) is a small speed and lane enforcement camera, written from scratch with no computer-vision library. It watches a procedurally generated highway, so no real vehicles, plates or footage are involved.
+[`traffic.html`](https://markyangl.github.io/lens/traffic.html) is a small speed and lane enforcement camera, written from scratch with no computer-vision library. It has two sources:
+
+- **Simulation:** a procedurally generated highway with ground truth, so every answer (speed, lane, plate) is scored.
+- **Real footage:** a freeway filmed from an overpass ([credits](media/CREDITS.md)), calibrated from its lane markings. You can also load your own video and drag the calibration points onto your road.
 
 ```
 frame ──GPU──► background model ─► |frame − bg| > τ ─► 2× max-pool ─► opening ─► closing ─► readPixels
@@ -52,14 +55,30 @@ connected components ─► IoU tracker ─► calibration: distance, speed, lan
 - **Plate reading.** When a vehicle is close, its crop is searched for the window with the densest vertical edges (plates have a standard size, so the window size follows from the vehicle's width). The plate is binarised with Otsu's method. Character-sized dark components on a shared baseline become the characters; the border and the small state header are rejected by size. Each character is resampled to 12×20 and matched against glyphs rendered in the plate font by normalised cross-correlation. The plate syntax (digit, 3 letters, 3 digits) restricts each position, which removes 0/O, 1/I, 8/B and 5/S confusions. The most confident of several reads is kept.
 - **Scored against ground truth.** The simulator knows every car's true plate, speed and lane changes. The detector never reads them; the page only uses them to score its answers.
 
+### Real footage
+
+The bundled clip is 30 s of I-495 near Bethesda, Maryland, filmed from the Bradley Blvd overpass. Getting from a simulator to real video took four extra pieces:
+
+- **Stabilisation (offline).** The clip was shot handheld and drifts by about 28 px over 30 s, enough to make every lane marking look like motion. It was stabilised with ffmpeg's vid.stab in tripod mode (every frame locked to the first) and cropped. Phase correlation on the static top of the frame confirms that the remaining drift is under 1 px.
+- **Calibration from lane markings.** There is no focal length or mounting height to work from, so the road is calibrated the way a deployed camera is. Four points are marked on the starts of dashes on two adjacent lane lines, three dash cycles apart. US standard markings make that a 12 ft × 120 ft rectangle (3.66 m × 36.58 m), and a homography maps every pixel on the road to metres. The four points were measured on a car-free median frame. A cross-ratio check confirms that the dashes are consecutive. Two dash pairs that were not used for the fit land within 0.1–0.2 m of where they should be.
+- **Real light.** In full sun a shadow is lit only by the blue sky, so it is much darker than the road, bluer, and smooth. Pixels matching all three are removed, so vehicles are not merged with their shadows. The background comparison uses the 3×3 range around each pixel, which absorbs the last pixel of camera shake.
+- **Rejecting bad tracks.** A real vehicle's distance over time is a straight line. When boxes merge or split, the line breaks. A speed is reported only when the zone samples fit a line with an RMS error under 1 m. Live labels follow the same rule.
+
+There is no ground truth for real traffic, so these speeds are estimates. In one pass of the clip, 46 vehicles were measured in both directions with a median of 65 mph. That is plausible: the posted limit is 55 mph and traffic flows above it. The e2e test checks that the median falls between 45 and 80 mph. Cars in adjacent lanes sometimes merge into one box; the residual test keeps those out of the measurements, but it is a real limit of background subtraction. A trained detector would be the next step. The plate reader is never run on real vehicles.
+
+Video frames are processed as they are decoded. If the GPU cannot keep up, the playback rate drops instead of frames being skipped, and time stamps come from the media clock, so speeds stay correct.
+
+### Accuracy
+
 Typical results on fixed seeds in headless Chromium: 100% of plates read correctly (17/17 and 22/22), mean speed error 0.6–0.9%, and every double-line crossing caught (4/4 and 6/6) with no false alarms. The e2e test requires at least 90% plate accuracy and a speed error under 3%.
 
 | File | Role |
 |---|---|
 | `src/traffic/scene.js` | Highway simulation, camera model, procedural rendering, ground truth |
-| `src/traffic/detector.js` | GPU background subtraction and morphology |
-| `src/traffic/vision.js` | Components, tracker, speed and lane analysis, plate reader (pure functions, unit-tested in Node) |
-| `src/traffic/traffic.js` | Page: main loop, overlay, violation log, scoring |
+| `src/traffic/detector.js` | GPU background subtraction, shadow suppression, shake tolerance, morphology |
+| `src/traffic/vision.js` | Components, tracker, homography, speed and lane analysis, plate reader (pure functions, unit-tested in Node) |
+| `src/traffic/traffic.js` | Page: simulation and video sources, calibration handles, overlay, violation log, scoring |
+| `media/` | The real-footage clip (WebM and MP4), its median background, [credits](media/CREDITS.md) |
 
 ## Architecture
 
@@ -134,6 +153,7 @@ Lens 是一个在浏览器里运行的实时 GPU 图像处理工具。输入可�
 - CPU：连通域、IoU 多目标跟踪；根据摄像头标定把目标框下边缘换算成距离，在 20–60 米区间内最小二乘拟合速度；判断压双黄线。
 - 车牌识别：边缘密度定位、Otsu 二值化、字符分割、模板匹配，再用车牌格式约束排除形近字。
 - 结果与模拟器的真实值对比：车牌识别正确率 100%，测速平均误差 1% 以内。
+- 真实录像：一段在天桥上拍摄的 I-495 高速公路视频（CC BY 4.0）。先离线防抖，再用车道虚线（美国标准：车道宽 12 英尺，虚线周期 40 英尺）做四点单应标定；GPU 端加了阴影剔除和抗抖动的背景比较，测速时用直线拟合残差过滤合并或断开的目标框。也可以上传自己的视频，拖动标定点。
 
 ## License
 

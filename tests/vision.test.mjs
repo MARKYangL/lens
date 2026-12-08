@@ -2,7 +2,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import {
-  components, iou, createTracker, fitSpeed, createAnalyzer,
+  components, iou, createTracker, fitSpeed, createAnalyzer, homography, applyHomography,
   otsu, ncc, normalizeGlyph, recognize, readPlate, PLATE_PATTERN,
 } from "../src/traffic/vision.js";
 import { project, groundZ, groundX, CAMERA, ZONE, DOUBLE_LINE_X, LANES } from "../src/traffic/scene.js";
@@ -95,6 +95,35 @@ test("analyzer flags crossing the double line, and only that", () => {
   assert.equal(crossing(drive({ v: 28, x0: LANES[1], x1: LANES[0] })), 1); // into the carpool lane
   assert.equal(crossing(drive({ v: 28, x0: LANES[1], x1: LANES[2] })), 0); // across the dashed line: legal
   assert.equal(crossing(drive({ v: 28, x0: LANES[0] })), 0);
+});
+
+test("homography maps the 4 calibration points exactly and agrees with the camera model", () => {
+  // 4 road points 3.7 m apart across and 40 m along, seen through the pinhole camera
+  const road = [[-1.85, 20], [1.85, 20], [1.85, 60], [-1.85, 60]];
+  const img = road.map(([X, Z]) => project(X, Z));
+  const H = homography(img, road);
+  img.forEach(([x, y], i) => {
+    const [X, Z] = applyHomography(H, x, y);
+    assert.ok(Math.abs(X - road[i][0]) < 1e-6 && Math.abs(Z - road[i][1]) < 1e-6);
+  });
+  // any other road point: a ground-plane homography is exact for a pinhole camera
+  const [x, y] = project(3.1, 35);
+  const [X, Z] = applyHomography(H, x, y);
+  assert.ok(Math.abs(X - 3.1) < 1e-6 && Math.abs(Z - 35) < 1e-6);
+  assert.equal(homography([[0, 0], [1, 1], [2, 2], [3, 3]], road), null); // degenerate
+});
+
+test("analyzer with a homography measures oncoming traffic too", () => {
+  const road = [[-1.85, 20], [1.85, 20], [1.85, 60], [-1.85, 60]];
+  const H = homography(road.map(([X, Z]) => project(X, Z)), road);
+  const a = createAnalyzer({ toRoad: (x, y) => applyHomography(H, x, y), zone: ZONE, frameH: CAMERA.H, scale: 2 });
+  const path = drive({ v: 30, x0: LANES[2] }).reverse(); // same frames played backwards: driving towards the camera
+  const ev = [];
+  path.forEach((f, i) => ev.push(...a.update([{ id: 1, missed: 0, box: f.box }], i / 30)));
+  const sp = ev.filter((e) => e.type === "speed");
+  assert.equal(sp.length, 1);
+  assert.ok(Math.abs(sp[0].speed - 30) / 30 < 0.02, `speed ${sp[0].speed}`);
+  assert.equal(ev.filter((e) => e.type === "lane").length, 0); // no line configured
 });
 
 test("otsu splits a bimodal histogram between the modes", () => {
