@@ -45,6 +45,8 @@ export function createGL(canvas) {
   if (!gl) return null;
 
   gl.bindVertexArray(gl.createVertexArray()); // empty VAO: required for attribute-less drawing
+  // half-float render targets, for values that accumulate slowly (e.g. a background model)
+  const floatOK = !!gl.getExtension("EXT_color_buffer_float");
   gl.pixelStorei(gl.UNPACK_FLIP_Y_WEBGL, true); // images are top-down, GL textures bottom-up
 
   /* ---------- programs ---------- */
@@ -84,30 +86,36 @@ export function createGL(canvas) {
   }
 
   /* ---------- textures & render targets ---------- */
-  function texture(w = 1, h = 1) {
+  const FORMATS = {
+    rgba8: () => [gl.RGBA8, gl.RGBA, gl.UNSIGNED_BYTE],
+    rgba16f: () => (floatOK ? [gl.RGBA16F, gl.RGBA, gl.HALF_FLOAT] : [gl.RGBA8, gl.RGBA, gl.UNSIGNED_BYTE]),
+  };
+  function texture(w = 1, h = 1, format = "rgba8") {
+    const [internal, fmt, type] = FORMATS[format]();
     const t = gl.createTexture();
     gl.bindTexture(gl.TEXTURE_2D, t);
     gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR);
     gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
     gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
     gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
-    gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA8, w, h, 0, gl.RGBA, gl.UNSIGNED_BYTE, null);
+    gl.texImage2D(gl.TEXTURE_2D, 0, internal, w, h, 0, fmt, type, null);
     return t;
   }
 
   /** An offscreen texture you can draw into. */
-  function target(w, h) {
-    const tex = texture(w, h);
+  function target(w, h, format = "rgba8") {
+    const tex = texture(w, h, format);
     const fbo = gl.createFramebuffer();
     gl.bindFramebuffer(gl.FRAMEBUFFER, fbo);
     gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, tex, 0);
     gl.bindFramebuffer(gl.FRAMEBUFFER, null);
-    return { tex, fbo, w, h };
+    return { tex, fbo, w, h, format };
   }
   function resizeTarget(t, w, h) {
     if (t.w === w && t.h === h) return;
+    const [internal, fmt, type] = FORMATS[t.format || "rgba8"]();
     gl.bindTexture(gl.TEXTURE_2D, t.tex);
-    gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA8, w, h, 0, gl.RGBA, gl.UNSIGNED_BYTE, null);
+    gl.texImage2D(gl.TEXTURE_2D, 0, internal, w, h, 0, fmt, type, null);
     t.w = w; t.h = h;
   }
 
@@ -191,5 +199,5 @@ export function createGL(canvas) {
     },
   };
 
-  return { gl, program, texture, target, resizeTarget, upload, pass, read, timer };
+  return { gl, program, texture, target, resizeTarget, upload, pass, read, timer, floatOK };
 }

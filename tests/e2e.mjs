@@ -1,6 +1,7 @@
 // End-to-end check in a real browser (Playwright + Chromium).
 //   1. every filter compiles and renders without errors
 //   2. the GPU blur + Sobel output matches the CPU reference
+//   3. the traffic camera reads plates and measures speeds against the simulator's ground truth
 // Usage: serve the folder (npm run serve), then  BASE=http://localhost:8000 npm run e2e
 import { createRequire } from "node:module";
 const { chromium } = createRequire(import.meta.url)("playwright");
@@ -53,6 +54,17 @@ await page.setInputFiles("#file", { name: "test.png", mimeType: "image/png", buf
 await page.waitForTimeout(800);
 const size = await page.evaluate(() => [document.querySelector("#view").width, document.querySelector("#view").height]);
 check(size[0] === 1280 && size[1] === 889 && errors.length === 0, `image upload resizes the pipeline (${size.join("×")})`);
+
+// traffic camera: fixed seed, about 12 s of simulated traffic
+errors.length = 0;
+await page.goto(`${BASE}/traffic.html?seed=11&lang=en`);
+await page.waitForFunction(() => window.__traffic && window.__traffic.time > 12, null, { timeout: 300000, polling: 1000 });
+const t = await page.evaluate(() => window.__traffic.stats);
+console.log(`     plates ${t.platesOk}/${t.plates}, speed error ${(t.speedError * 100).toFixed(2)}% over ${t.measured} vehicles, crossings ${t.crossCaught}/${t.crossTruth}`);
+check(errors.length === 0, "traffic page runs without errors" + (errors.length ? ": " + errors.join(" | ") : ""));
+check(t.plates >= 4 && t.platesOk / t.plates >= 0.9, `plate reading ≥ 90% (${t.platesOk}/${t.plates})`);
+check(t.measured >= 4 && t.speedError < 0.03, `speed error < 3% (${(t.speedError * 100).toFixed(2)}%)`);
+if (SHOTS) await page.screenshot({ path: `${SHOTS}/traffic.png` });
 
 await browser.close();
 process.exit(failed ? 1 : 0);

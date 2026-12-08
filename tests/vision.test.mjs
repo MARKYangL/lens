@@ -1,0 +1,186 @@
+// Unit tests for the traffic pipeline's CPU half: blobs, tracking, calibration, plate reading.
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import {
+  components, iou, createTracker, fitSpeed, createAnalyzer,
+  otsu, ncc, normalizeGlyph, recognize, readPlate, PLATE_PATTERN,
+} from "../src/traffic/vision.js";
+import { project, groundZ, groundX, CAMERA, ZONE, DOUBLE_LINE_X, LANES } from "../src/traffic/scene.js";
+
+test("components finds separate blobs with their bounding boxes", () => {
+  const w = 10, h = 6, m = new Uint8Array(w * h);
+  const fill = (x0, y0, x1, y1) => { for (let y = y0; y <= y1; y++) for (let x = x0; x <= x1; x++) m[y * w + x] = 1; };
+  fill(1, 1, 3, 2);
+  fill(6, 0, 8, 5);
+  m[5 * w + 0] = 1; // single pixel, filtered by minArea
+  const blobs = components(m, w, h, 2).sort((a, b) => a.x0 - b.x0);
+  assert.deepEqual(blobs, [
+    { x0: 1, y0: 1, x1: 3, y1: 2, area: 6 },
+    { x0: 6, y0: 0, x1: 8, y1: 5, area: 18 },
+  ]);
+});
+
+test("components treats diagonal neighbours as separate (4-connectivity)", () => {
+  const m = new Uint8Array([1, 0, 0, 1]);
+  assert.equal(components(m, 2, 2).length, 2);
+});
+
+test("iou of identical, disjoint and half-overlapping boxes", () => {
+  const a = { x0: 0, y0: 0, x1: 9, y1: 9 };
+  assert.equal(iou(a, a), 1);
+  assert.equal(iou(a, { x0: 20, y0: 20, x1: 25, y1: 25 }), 0);
+  assert.ok(Math.abs(iou(a, { x0: 5, y0: 0, x1: 14, y1: 9 }) - 50 / 150) < 1e-12);
+});
+
+test("tracker keeps identities across frames and ends lost tracks", () => {
+  const tk = createTracker({ maxMissed: 2 });
+  const box = (x, y) => ({ x0: x, y0: y, x1: x + 20, y1: y + 20 });
+  tk.update([box(0, 0), box(100, 0)], 0);
+  const ids = tk.tracks.map((t) => t.id);
+  tk.update([box(104, 2), box(3, 1)], 1); // order swapped, both moved a little
+  assert.deepEqual(tk.tracks.map((t) => t.id), ids);
+  assert.equal(tk.tracks[0].box.x0, 3);
+  assert.equal(tk.tracks[1].box.x0, 104);
+  let ended = [];
+  for (let t = 2; t < 6; t++) ended.push(...tk.update([box(4, 1)], t).ended);
+  assert.deepEqual(ended.map((t) => t.id), [ids[1]]);
+  assert.equal(tk.tracks.length, 1);
+});
+
+test("fitSpeed recovers the slope of noisy samples", () => {
+  let s = 7;
+  const noise = () => ((s = (s * 16807) % 2147483647) / 2147483647 - 0.5) * 0.4;
+  const samples = Array.from({ length: 40 }, (_, i) => ({ t: i / 30, z: 20 + 31.3 * (i / 30) + noise() }));
+  assert.ok(Math.abs(fitSpeed(samples) - 31.3) < 0.3);
+  assert.equal(fitSpeed(samples.slice(0, 2)), null);
+});
+
+test("calibration: groundZ / groundX invert the camera projection", () => {
+  for (const [X, Z] of [[-3.7, 12], [0, 40], [3.7, 95]]) {
+    const [x, y] = project(X, Z);
+    const z = groundZ(y);
+    assert.ok(Math.abs(z - Z) < 1e-9);
+    assert.ok(Math.abs(groundX(x, z) - X) < 1e-9);
+  }
+});
+
+/** A car driving away from the camera, as the mask would show it (half resolution). */
+function drive({ v, x0, x1 = x0, frames = 150, dt = 1 / 30 }) {
+  const out = [];
+  for (let i = 0; i < frames; i++) {
+    const Z = 12 + v * i * dt, k = Math.min(1, Math.max(0, (Z - 25) / 20));
+    const X = x0 + (x1 - x0) * k * k * (3 - 2 * k);
+    const [l, b] = project(X - 0.9, Z), [r, t] = project(X + 0.9, Z, 1.4);
+    out.push({ t: i * dt, box: { x0: Math.floor(l / 2), y0: Math.floor(t / 2), x1: Math.ceil(r / 2) - 1, y1: Math.ceil(b / 2) - 1 } });
+  }
+  return out;
+}
+function analyze(path) {
+  const a = createAnalyzer({ groundZ, groundX, zone: ZONE, doubleLineX: DOUBLE_LINE_X, frameH: CAMERA.H, scale: 2 });
+  const events = [];
+  for (const f of path) events.push(...a.update([{ id: 1, missed: 0, box: f.box }], f.t));
+  return events;
+}
+
+test("analyzer measures speed through the zone from box bottoms alone", () => {
+  for (const v of [22, 31, 40]) {
+    const ev = analyze(drive({ v, x0: LANES[1] })).filter((e) => e.type === "speed");
+    assert.equal(ev.length, 1);
+    assert.ok(Math.abs(ev[0].speed - v) / v < 0.02, `speed ${ev[0].speed} vs ${v}`);
+  }
+});
+
+test("analyzer flags crossing the double line, and only that", () => {
+  const crossing = (path) => analyze(path).filter((e) => e.type === "lane").length;
+  assert.equal(crossing(drive({ v: 28, x0: LANES[1], x1: LANES[0] })), 1); // into the carpool lane
+  assert.equal(crossing(drive({ v: 28, x0: LANES[1], x1: LANES[2] })), 0); // across the dashed line: legal
+  assert.equal(crossing(drive({ v: 28, x0: LANES[0] })), 0);
+});
+
+test("otsu splits a bimodal histogram between the modes", () => {
+  const v = [...Array(500).fill(40), ...Array(300).fill(210)];
+  const t = otsu(v);
+  assert.ok(t > 40 && t < 210);
+});
+
+test("ncc is 1 for identical shapes, invariant to gain and offset, low for different shapes", () => {
+  const a = Float32Array.from({ length: 64 }, (_, i) => (i % 8 < 4 ? 1 : 0));
+  const b = Float32Array.from(a, (x) => x * 0.5 + 0.2);
+  const c = Float32Array.from({ length: 64 }, (_, i) => (i < 32 ? 1 : 0));
+  assert.ok(Math.abs(ncc(a, b) - 1) < 1e-6);
+  assert.ok(ncc(a, c) < 0.2);
+});
+
+/* ---- plate reading on a synthetic vehicle, with a tiny bitmap font ---- */
+const FONT = {
+  1: ["..#..", ".##..", "..#..", "..#..", "..#..", "..#..", ".###."],
+  2: [".###.", "#...#", "....#", "...#.", "..#..", ".#...", "#####"],
+  3: ["####.", "....#", "....#", ".###.", "....#", "....#", "####."],
+  7: ["#####", "....#", "...#.", "..#..", ".#...", ".#...", ".#..."],
+  8: [".###.", "#...#", "#...#", ".###.", "#...#", "#...#", ".###."],
+  A: [".###.", "#...#", "#...#", "#####", "#...#", "#...#", "#...#"],
+  B: ["####.", "#...#", "#...#", "####.", "#...#", "#...#", "####."],
+  C: [".###.", "#...#", "#....", "#....", "#....", "#...#", ".###."],
+};
+const SX = 2, SY = 3; // cell size; cells overlap by a pixel so diagonal strokes stay connected
+function stamp(set, ch, ox, oy) {
+  FONT[ch].forEach((row, r) => [...row].forEach((c, k) => {
+    if (c !== "#") return;
+    for (let y = 0; y <= SY; y++) for (let x = 0; x <= SX; x++) set(ox + k * SX + x, oy + r * SY + y);
+  }));
+}
+function templates() {
+  const map = new Map();
+  for (const ch of Object.keys(FONT)) {
+    const w = 5 * SX + 1, h = 7 * SY + 1, ink = new Uint8Array(w * h);
+    stamp((x, y) => (ink[y * w + x] = 1), ch, 0, 0);
+    const box = components(ink, w, h).reduce((a, b) => ({ x0: Math.min(a.x0, b.x0), y0: Math.min(a.y0, b.y0), x1: Math.max(a.x1, b.x1), y1: Math.max(a.y1, b.y1) }));
+    map.set(ch, normalizeGlyph(ink, w, box));
+  }
+  return map;
+}
+function vehicle(plate) {
+  const w = 360, h = 280, px = new Uint8ClampedArray(w * h * 4);
+  const rect = (x0, y0, x1, y1, v) => { for (let y = y0; y < y1; y++) for (let x = x0; x < x1; x++) px.set(v, (y * w + x) * 4); };
+  rect(0, 0, w, h, [110, 30, 40, 255]); // body
+  rect(40, 20, 320, 100, [25, 30, 40, 255]); // rear window
+  const pw = 130, ph = 65, plx = (w - pw) / 2, ply = 190;
+  rect(plx, ply, plx + pw, ply + ph, [245, 245, 240, 255]);
+  const cell = (pw * 0.86) / 7;
+  [...plate].forEach((ch, i) => stamp((x, y) => px.set([28, 44, 90, 255], (y * w + x) * 4), ch, Math.round(plx + pw * 0.07 + cell * i + (cell - 5 * SX) / 2), ply + 26));
+  return { px, w, h };
+}
+
+test("plate syntax: digit, three letters, three digits", () => {
+  assert.equal(PLATE_PATTERN.length, 7);
+  assert.ok(!PLATE_PATTERN[0].includes("0"));
+  assert.ok(!PLATE_PATTERN[1].includes("O") && !PLATE_PATTERN[1].includes("I"));
+});
+
+test("readPlate locates, segments and recognises a plate", () => {
+  const tpl = templates();
+  for (const plate of ["7ABC123", "8BCA218", "1CAB873"]) {
+    const { px, w, h } = vehicle(plate);
+    const res = readPlate(px, w, h, tpl);
+    assert.ok(res, "plate found");
+    assert.equal(res.chars.length, 7);
+    assert.equal(res.text, plate);
+    assert.ok(res.confidence > 0.9);
+  }
+});
+
+test("syntax prior separates look-alikes: B in a letter slot, 8 in a digit slot", () => {
+  const tpl = templates();
+  const g8 = tpl.get("8"), gB = tpl.get("B");
+  // a deliberately ambiguous glyph: halfway between 8 and B
+  const mid = Float32Array.from(g8, (v, i) => (v + gB[i]) / 2);
+  const res = recognize([mid, mid, mid, mid, mid, mid, mid], tpl);
+  assert.match(res.text, /^[1-9][A-Z]{3}\d{3}$/);
+  assert.equal(res.text[1], "B");
+  assert.equal(res.text[4], "8");
+});
+
+test("readPlate returns null when there is no plate", () => {
+  const w = 200, h = 150, px = new Uint8ClampedArray(w * h * 4).fill(120);
+  assert.equal(readPlate(px, w, h, templates()), null);
+});

@@ -1,0 +1,325 @@
+/**
+ * CPU half of the traffic pipeline. Everything here is plain functions on typed arrays,
+ * so it runs in the browser and in Node tests alike.
+ *
+ *   mask (from the GPU) ──► connected components ──► tracker ──► calibration: distance, speed, lane
+ *                                                        │
+ *                               vehicle crop ──► plate reader: locate → segment → recognise
+ */
+
+/* ================================================================ blobs */
+
+/**
+ * Connected components (4-connected) of a binary mask.
+ * @param mask  Uint8Array, non-zero = foreground, row 0 at the top
+ * @returns     [{ x0, y0, x1, y1, area }] with inclusive bounds
+ */
+export function components(mask, w, h, minArea = 1) {
+  const label = new Int32Array(w * h);
+  const stack = new Int32Array(w * h);
+  const out = [];
+  let next = 0;
+  for (let start = 0; start < w * h; start++) {
+    if (!mask[start] || label[start]) continue;
+    next++;
+    let sp = 0, area = 0, x0 = w, y0 = h, x1 = 0, y1 = 0;
+    stack[sp++] = start;
+    label[start] = next;
+    while (sp) {
+      const p = stack[--sp], x = p % w, y = (p / w) | 0;
+      area++;
+      if (x < x0) x0 = x; if (x > x1) x1 = x; if (y < y0) y0 = y; if (y > y1) y1 = y;
+      if (x > 0 && mask[p - 1] && !label[p - 1]) { label[p - 1] = next; stack[sp++] = p - 1; }
+      if (x < w - 1 && mask[p + 1] && !label[p + 1]) { label[p + 1] = next; stack[sp++] = p + 1; }
+      if (y > 0 && mask[p - w] && !label[p - w]) { label[p - w] = next; stack[sp++] = p - w; }
+      if (y < h - 1 && mask[p + w] && !label[p + w]) { label[p + w] = next; stack[sp++] = p + w; }
+    }
+    if (area >= minArea) out.push({ x0, y0, x1, y1, area });
+  }
+  return out;
+}
+
+export function iou(a, b) {
+  const ix = Math.max(0, Math.min(a.x1, b.x1) - Math.max(a.x0, b.x0) + 1);
+  const iy = Math.max(0, Math.min(a.y1, b.y1) - Math.max(a.y0, b.y0) + 1);
+  const inter = ix * iy;
+  const area = (r) => (r.x1 - r.x0 + 1) * (r.y1 - r.y0 + 1);
+  return inter / (area(a) + area(b) - inter || 1);
+}
+
+/* ================================================================ tracking */
+
+/**
+ * Greedy IoU tracker: each frame, pairs of (track, blob) are matched best-overlap-first.
+ * Unmatched blobs start tracks; tracks unseen for `maxMissed` frames end.
+ */
+export function createTracker({ minIou = 0.15, maxMissed = 6 } = {}) {
+  const tracks = [];
+  let nextId = 1;
+  return {
+    tracks,
+    update(blobs, t) {
+      const pairs = [];
+      tracks.forEach((tr, i) => blobs.forEach((b, j) => {
+        const o = iou(tr.box, b);
+        if (o >= minIou) pairs.push([o, i, j]);
+      }));
+      pairs.sort((a, b) => b[0] - a[0]);
+      const usedT = new Set(), usedB = new Set();
+      for (const [, i, j] of pairs) {
+        if (usedT.has(i) || usedB.has(j)) continue;
+        usedT.add(i); usedB.add(j);
+        const tr = tracks[i];
+        tr.box = blobs[j]; tr.missed = 0; tr.age++; tr.lastSeen = t;
+      }
+      tracks.forEach((tr, i) => { if (!usedT.has(i)) tr.missed++; });
+      blobs.forEach((b, j) => {
+        if (!usedB.has(j)) tracks.push({ id: nextId++, box: b, missed: 0, age: 1, firstSeen: t, lastSeen: t });
+      });
+      const ended = [];
+      for (let i = tracks.length - 1; i >= 0; i--) if (tracks[i].missed > maxMissed) ended.push(...tracks.splice(i, 1));
+      return { tracks, ended };
+    },
+  };
+}
+
+/* ================================================================ speed & lane */
+
+/** Least-squares slope of z over t: the speed, robust to per-frame jitter. */
+export function fitSpeed(samples) {
+  const n = samples.length;
+  if (n < 3) return null;
+  let st = 0, sz = 0;
+  for (const s of samples) { st += s.t; sz += s.z; }
+  const mt = st / n, mz = sz / n;
+  let num = 0, den = 0;
+  for (const s of samples) { num += (s.t - mt) * (s.z - mz); den += (s.t - mt) ** 2; }
+  return den > 0 ? num / den : null;
+}
+
+/**
+ * Adds traffic meaning to tracks: distance, live speed, measured speed through the zone
+ * and double-line crossings.
+ *
+ * @param groundZ  screen row → distance (m), groundX: (column, distance) → lateral offset (m)
+ * @param scale    mask pixels → camera pixels
+ */
+export function createAnalyzer({ groundZ, groundX, zone, doubleLineX, frameH, scale = 1 }) {
+  const state = new Map(); // track id → analysis
+
+  function update(tracks, t) {
+    const events = [];
+    for (const tr of tracks) {
+      let s = state.get(tr.id);
+      if (!s) state.set(tr.id, (s = { samples: [], zoneSamples: [], speed: null, measured: null, crossed: false, stable: null, runSide: 0, run: 0, runZ: null, firstZ: null }));
+      if (tr.missed) continue;
+      const b = tr.box;
+      const bottom = (b.y1 + 1) * scale, cx = ((b.x0 + b.x1 + 1) / 2) * scale;
+      const touchingEdge = bottom >= frameH - 2 * scale || b.y0 <= 1 || b.x0 <= 1;
+      if (touchingEdge) continue; // partial vehicle: its box does not reach the road contact point
+      const z = groundZ(bottom), x = groundX(cx, z);
+      s.z = z; s.x = x;
+      s.samples.push({ t, z });
+      if (s.samples.length > 20) s.samples.shift();
+      s.speed = fitSpeed(s.samples);
+
+      if (s.firstZ == null) s.firstZ = z;
+
+      // speed: fit all samples inside the measurement zone, report when the vehicle leaves it
+      if (z >= zone.start && z <= zone.end) s.zoneSamples.push({ t, z });
+      if (s.measured == null && z > zone.end && s.zoneSamples.length >= 5) {
+        const span = s.zoneSamples.at(-1).z - s.zoneSamples[0].z;
+        if (span >= 0.6 * (zone.end - zone.start)) {
+          s.measured = fitSpeed(s.zoneSamples);
+          events.push({ type: "speed", id: tr.id, speed: s.measured, t });
+        }
+      }
+
+      // lane: which side of the double line. A side counts once 5 samples in a row agree
+      // (clear of the line by 25 cm), so box jitter cannot fake a crossing.
+      if (z >= zone.start - 5 && z <= zone.end + 40) {
+        const d = x - doubleLineX;
+        if (Math.abs(d) > 0.25) {
+          const side = Math.sign(d);
+          if (side === s.runSide) s.run++;
+          else { s.runSide = side; s.run = 1; s.runZ = z; }
+          if (s.run === 5) {
+            if (s.stable != null && s.stable !== side && !s.crossed && s.runZ <= zone.end + 15) {
+              s.crossed = true;
+              events.push({ type: "lane", id: tr.id, t, z: s.runZ });
+            }
+            s.stable = side;
+          }
+        }
+      }
+    }
+    return events;
+  }
+
+  return { update, get: (id) => state.get(id), forget: (id) => state.delete(id) };
+}
+
+/* ================================================================ plate reading */
+
+export function toGray(rgba, w, h) {
+  const g = new Float32Array(w * h);
+  for (let i = 0; i < w * h; i++) g[i] = rgba[i * 4] * 0.2126 + rgba[i * 4 + 1] * 0.7152 + rgba[i * 4 + 2] * 0.0722;
+  return g;
+}
+
+/** Otsu's threshold: maximises the variance between the dark and light classes. */
+export function otsu(values) {
+  const hist = new Float64Array(256);
+  for (const v of values) hist[Math.max(0, Math.min(255, v | 0))]++;
+  const n = values.length;
+  let sum = 0;
+  for (let i = 0; i < 256; i++) sum += i * hist[i];
+  let sumB = 0, wB = 0, best = 0, thr = 128;
+  for (let i = 0; i < 256; i++) {
+    wB += hist[i];
+    if (!wB) continue;
+    const wF = n - wB;
+    if (!wF) break;
+    sumB += i * hist[i];
+    const mB = sumB / wB, mF = (sum - sumB) / wF;
+    const between = wB * wF * (mB - mF) ** 2;
+    if (between > best) { best = between; thr = i; }
+  }
+  return thr + 0.5;
+}
+
+/**
+ * Step 1, localisation: plates are where vertical edges (character strokes) are densest.
+ * Scans the vehicle's lower part with a window of the expected plate size, which comes from
+ * the vehicle's width (plates have a standard size).
+ * @returns {x0, y0, x1, y1} in crop pixels, or null
+ */
+export function locatePlate(gray, w, h) {
+  const plateW = Math.round(w * 0.36), plateH = Math.round(plateW * 0.5);
+  if (plateW < 24) return null;
+  // |∂I/∂x| above a fixed contrast
+  const edge = new Uint8Array(w * h);
+  for (let y = 1; y < h - 1; y++)
+    for (let x = 1; x < w - 1; x++) {
+      const i = y * w + x;
+      const gx = gray[i - w + 1] + 2 * gray[i + 1] + gray[i + w + 1] - gray[i - w - 1] - 2 * gray[i - 1] - gray[i + w - 1];
+      edge[i] = Math.abs(gx) > 160 ? 1 : 0;
+    }
+  // integral image → any window sum in O(1)
+  const I = new Int32Array((w + 1) * (h + 1));
+  for (let y = 0; y < h; y++) {
+    let row = 0;
+    for (let x = 0; x < w; x++) { row += edge[y * w + x]; I[(y + 1) * (w + 1) + x + 1] = I[y * (w + 1) + x + 1] + row; }
+  }
+  const sum = (x0, y0, x1, y1) => I[y1 * (w + 1) + x1] - I[y0 * (w + 1) + x1] - I[y1 * (w + 1) + x0] + I[y0 * (w + 1) + x0];
+  let best = 0, at = null;
+  const yStart = Math.floor(h * 0.45), xFrom = Math.floor(w * 0.15), xTo = Math.ceil(w * 0.85) - plateW;
+  for (let y = yStart; y + plateH <= h; y++)
+    for (let x = xFrom; x <= xTo; x++) {
+      const s = sum(x, y, x + plateW, y + plateH);
+      if (s > best) { best = s; at = { x0: x, y0: y, x1: x + plateW - 1, y1: y + plateH - 1 }; }
+    }
+  return best >= plateW * 0.5 ? at : null;
+}
+
+/**
+ * Step 2, segmentation: dark blobs of character size, then the best horizontal row of them.
+ * @returns [{x0,y0,x1,y1}] sorted left to right, plus the binary image used
+ */
+export function segmentCharacters(gray, w, h, plate) {
+  const px0 = Math.max(0, plate.x0 - 4), py0 = Math.max(0, plate.y0 - 4);
+  const px1 = Math.min(w - 1, plate.x1 + 4), py1 = Math.min(h - 1, plate.y1 + 4);
+  const pw = px1 - px0 + 1, ph = py1 - py0 + 1;
+  const region = new Float32Array(pw * ph);
+  for (let y = 0; y < ph; y++) for (let x = 0; x < pw; x++) region[y * pw + x] = gray[(py0 + y) * w + px0 + x];
+  const thr = otsu(region);
+  const ink = new Uint8Array(pw * ph);
+  for (let i = 0; i < ink.length; i++) ink[i] = region[i] < thr ? 1 : 0;
+
+  const expectH = (plate.y1 - plate.y0 + 1) * 0.5; // characters fill about half the plate height
+  const blobs = components(ink, pw, ph, 4).filter((b) => {
+    const bh = b.y1 - b.y0 + 1, bw = b.x1 - b.x0 + 1;
+    return bh >= expectH * 0.6 && bh <= expectH * 1.6 && bw <= bh * 1.1 && bw >= 1;
+  });
+
+  // keep the largest set of blobs that share a baseline and a height (a row of characters)
+  let row = [];
+  for (const a of blobs) {
+    const ah = a.y1 - a.y0 + 1;
+    const group = blobs.filter((b) => Math.abs((b.y0 + b.y1) / 2 - (a.y0 + a.y1) / 2) < ah * 0.3 && Math.abs(b.y1 - b.y0 + 1 - ah) < ah * 0.3);
+    if (group.length > row.length) row = group;
+  }
+  row.sort((a, b) => a.x0 - b.x0);
+  return { chars: row, ink, w: pw, h: ph, offset: [px0, py0] };
+}
+
+/** Resamples a box of a binary image to a fixed grid (fraction of ink per cell). */
+export function normalizeGlyph(ink, w, box, GW = 12, GH = 20) {
+  const out = new Float32Array(GW * GH);
+  const bw = box.x1 - box.x0 + 1, bh = box.y1 - box.y0 + 1;
+  for (let gy = 0; gy < GH; gy++)
+    for (let gx = 0; gx < GW; gx++) {
+      const sx0 = box.x0 + (gx * bw) / GW, sx1 = box.x0 + ((gx + 1) * bw) / GW;
+      const sy0 = box.y0 + (gy * bh) / GH, sy1 = box.y0 + ((gy + 1) * bh) / GH;
+      let s = 0, n = 0;
+      for (let y = Math.floor(sy0); y < Math.ceil(sy1); y++)
+        for (let x = Math.floor(sx0); x < Math.ceil(sx1); x++) { s += ink[y * w + x]; n++; }
+      out[gy * GW + gx] = n ? s / n : 0;
+    }
+  return out;
+}
+
+/** Normalised cross-correlation of two equal-length vectors, −1..1. */
+export function ncc(a, b) {
+  let ma = 0, mb = 0;
+  for (let i = 0; i < a.length; i++) { ma += a[i]; mb += b[i]; }
+  ma /= a.length; mb /= b.length;
+  let num = 0, da = 0, db = 0;
+  for (let i = 0; i < a.length; i++) {
+    const x = a[i] - ma, y = b[i] - mb;
+    num += x * y; da += x * x; db += y * y;
+  }
+  return da && db ? num / Math.sqrt(da * db) : 0;
+}
+
+export const DIGITS = "0123456789";
+export const LETTERS = "ABCDEFGHJKLMNPRSTUVWXYZ";
+/** Plate syntax: digit, 3 letters, 3 digits. Restricting each position removes 0/O, 1/I, 8/B, 5/S confusions. */
+export const PLATE_PATTERN = [DIGITS.slice(1), LETTERS, LETTERS, LETTERS, DIGITS, DIGITS, DIGITS];
+
+/**
+ * Step 3, recognition: template matching against glyphs rendered in the plate font,
+ * constrained by the plate syntax when exactly 7 characters were found.
+ * @param templates  Map char → normalized glyph (see normalizeGlyph)
+ */
+export function recognize(glyphs, templates) {
+  const usePattern = glyphs.length === PLATE_PATTERN.length;
+  let text = "", conf = 1;
+  glyphs.forEach((g, i) => {
+    const allowed = usePattern ? PLATE_PATTERN[i] : [...templates.keys()].join("");
+    let best = -2, ch = "?";
+    for (const c of allowed) {
+      const tpl = templates.get(c);
+      if (!tpl) continue;
+      const s = ncc(g, tpl);
+      if (s > best) { best = s; ch = c; }
+    }
+    text += ch;
+    conf = Math.min(conf, best);
+  });
+  return { text, confidence: glyphs.length ? conf : 0 };
+}
+
+/** The full reader on an RGBA crop of one vehicle. */
+export function readPlate(rgba, w, h, templates) {
+  const gray = toGray(rgba, w, h);
+  const plate = locatePlate(gray, w, h);
+  if (!plate) return null;
+  const seg = segmentCharacters(gray, w, h, plate);
+  if (seg.chars.length < 5) return { plate, chars: seg.chars, text: "", confidence: 0 };
+  const glyphs = seg.chars.map((c) => normalizeGlyph(seg.ink, seg.w, c));
+  const { text, confidence } = recognize(glyphs, templates);
+  const [ox, oy] = seg.offset;
+  const chars = seg.chars.map((c) => ({ x0: c.x0 + ox, y0: c.y0 + oy, x1: c.x1 + ox, y1: c.y1 + oy }));
+  return { plate, chars, text, confidence };
+}

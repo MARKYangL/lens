@@ -1,0 +1,104 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Lens · Traffic camera</title>
+  <meta name="description" content="A roadside traffic camera built from scratch in the browser: GPU motion detection, vehicle tracking, speed measurement and licence plate reading on a simulated highway." />
+  <meta name="theme-color" content="#05060a" />
+  <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'><rect width='100' height='100' rx='22' fill='%2305060a'/><circle cx='50' cy='50' r='26' fill='none' stroke='%237cf9ff' stroke-width='9'/><circle cx='50' cy='50' r='9' fill='%23ff5fa2'/></svg>" />
+  <meta property="og:type" content="website" />
+  <meta property="og:title" content="Lens · Traffic camera" />
+  <meta property="og:description" content="GPU motion detection, tracking, speed and plate reading on a simulated highway, in your browser." />
+  <meta property="og:image" content="https://markyangl.github.io/lens/og.png" />
+  <meta name="twitter:card" content="summary_large_image" />
+  <link rel="preload" href="fonts/space-grotesk-latin-700-normal.woff2" as="font" type="font/woff2" crossorigin />
+  <link rel="stylesheet" href="style.css" />
+</head>
+<body>
+  <header class="top">
+    <a class="brand" href="./"><span class="dot"></span>Lens</a>
+    <nav class="nav"><a href="./" data-t="navFilters">Filters</a><a href="traffic.html" class="on" aria-current="page" data-t="navTraffic">Traffic camera</a></nav>
+    <p class="tagline" data-t="tagline">A roadside enforcement camera, built from scratch in the browser.</p>
+    <div class="top-right">
+      <a class="by" href="https://markyangl.github.io/personal-site/" data-t="by">by Yang Li</a>
+      <a class="gh" href="https://github.com/MARKYangL/lens" target="_blank" rel="noopener" aria-label="GitHub">
+        <svg viewBox="0 0 16 16" width="18" height="18" aria-hidden="true"><path fill="currentColor" d="M8 0C3.58 0 0 3.58 0 8c0 3.54 2.29 6.53 5.47 7.59.4.07.55-.17.55-.38 0-.19-.01-.82-.01-1.49-2.01.37-2.53-.49-2.69-.94-.09-.23-.48-.94-.82-1.13-.28-.15-.68-.52-.01-.53.63-.01 1.08.58 1.23.82.72 1.21 1.87.87 2.33.66.07-.52.28-.87.51-1.07-1.78-.2-3.64-.89-3.64-3.95 0-.87.31-1.59.82-2.15-.08-.2-.36-1.02.08-2.12 0 0 .67-.21 2.2.82.64-.18 1.32-.27 2-.27.68 0 1.36.09 2 .27 1.53-1.04 2.2-.82 2.2-.82.44 1.1.16 1.92.08 2.12.51.56.82 1.27.82 2.15 0 3.07-1.87 3.75-3.65 3.95.29.25.54.73.54 1.48 0 1.07-.01 1.93-.01 2.2 0 .21.15.46.55.38A8.013 8.013 0 0016 8c0-4.42-3.58-8-8-8z"/></svg>
+      </a>
+      <button class="lang" id="lang" aria-label="EN / 中 — switch language"><span data-l="en">EN</span><i>/</i><span data-l="zh">中</span></button>
+    </div>
+  </header>
+
+  <main class="app traffic">
+    <section class="stage-wrap">
+      <div class="stage nosplit" id="stage">
+        <canvas id="view"></canvas>
+        <canvas id="overlay"></canvas>
+      </div>
+      <p class="privacy" data-t="privacy">Simulated traffic, generated in your browser. No real vehicles, plates or footage.</p>
+      <p class="error" id="error" hidden></p>
+
+      <div class="group logbox">
+        <h2 data-t="log">Violation log</h2>
+        <p class="empty" id="log-empty" data-t="logEmpty"></p>
+        <ul class="log" id="log"></ul>
+      </div>
+    </section>
+
+    <aside class="panel">
+      <div class="group">
+        <h2 data-t="view">View</h2>
+        <div class="seg" id="views">
+          <button data-view="0" class="on" data-t="vCamera">Camera</button>
+          <button data-view="1" data-t="vMask">Motion mask</button>
+          <button data-view="2" data-t="vBg">Background</button>
+        </div>
+        <label class="row switch"><span data-t="overlay">Overlay</span><input type="checkbox" id="show-overlay" checked /></label>
+      </div>
+
+      <div class="group">
+        <h2 data-t="limit">Speed limit</h2>
+        <div class="param"><span data-t="limit">Speed limit</span><output id="limit-out">65 mph</output>
+          <input type="range" id="limit" min="50" max="85" step="5" value="65" /></div>
+      </div>
+
+      <div class="group">
+        <h2 data-t="scene">Scene</h2>
+        <div class="btns" style="margin-top:0">
+          <button id="pause" data-t="pause">Pause</button>
+          <button id="reset" data-t="reset">New traffic</button>
+        </div>
+      </div>
+
+      <div class="group">
+        <h2 data-t="stats">Results</h2>
+        <dl class="stats">
+          <dt data-t="sVehicles"></dt><dd id="s-veh">0</dd>
+          <dt data-t="sPlates"></dt><dd id="s-plate">–</dd>
+          <dt data-t="sSpeed"></dt><dd id="s-speed">–</dd>
+          <dt data-t="sLane"></dt><dd id="s-lane">–</dd>
+          <dt data-t="sViol"></dt><dd id="s-viol">0</dd>
+        </dl>
+        <p class="hint" style="margin:10px 0 0" data-t="statsHint"></p>
+      </div>
+    </aside>
+
+    <section class="how">
+      <h2 data-t="howTitle">How it works</h2>
+      <div class="flow" aria-hidden="true">
+        <span>frame</span><i>→</i><span class="hl">background · mask · morphology</span><i>→</i><span>components</span><i>→</i><span>tracker</span><i>→</i><span>speed · lane</span><i>→</i><span class="hl2">plate OCR</span>
+      </div>
+      <div class="cols">
+        <article><h3 data-t="how1t"></h3><p data-t="how1"></p></article>
+        <article><h3 data-t="how2t"></h3><p data-t="how2"></p></article>
+        <article><h3 data-t="how3t"></h3><p data-t="how3"></p></article>
+      </div>
+    </section>
+  </main>
+
+
+  <footer class="foot"><span>© 2026 Yang Li</span><span data-t="footer">Zero dependencies · WebGL2 · MIT license</span></footer>
+
+  <script type="module" src="src/traffic/traffic.js"></script>
+</body>
+</html>

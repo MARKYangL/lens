@@ -1,8 +1,8 @@
 # Lens
 
-**Real-time GPU image processing in the browser.** Point it at your camera, an image or a video and stack filters: edge detection, oil paint, cartoon, thermal, halftone and more. Everything runs locally on the GPU through WebGL2.
+**Real-time GPU image processing in the browser.** Point it at your camera, an image or a video and stack filters: edge detection, oil paint, cartoon, thermal, halftone and more. A second page turns the same engine into a **roadside traffic camera** that tracks vehicles, measures their speed and reads licence plates. Everything runs locally on the GPU through WebGL2.
 
-**Live demo: https://markyangl.github.io/lens/**
+**Live demo: https://markyangl.github.io/lens/** · **Traffic camera: https://markyangl.github.io/lens/traffic.html**
 
 ![Lens: original on the left, Sobel edges colored by direction on the right](og.png)
 
@@ -12,7 +12,7 @@
 - **CPU vs GPU benchmark** on the current frame, with an automatic check that both produce the same pixels.
 - **Live histogram and HUD:** FPS, GPU time (where the browser exposes timer queries), resolution and pass count.
 - **Shareable pipelines.** The whole filter stack lives in the URL, e.g. [`#sobel(strength=2.2,color=1)|thermal`](https://markyangl.github.io/lens/#sobel(strength=2.2,color=1)|thermal).
-- **Zero dependencies and no build step.** Plain ES modules, about 1,400 lines of JavaScript.
+- **Zero dependencies and no build step.** Plain ES modules, about 2,500 lines of JavaScript.
 - **Private by design.** Frames never leave the device.
 
 ## Filters
@@ -30,6 +30,36 @@
 | Halftone | 1 | Rotated 45° screen, dot radius from luminance |
 | Thermal | 1 | Luminance mapped to an "iron" palette |
 | RGB glitch | 1 | Time-varying band displacement and channel split |
+
+## Traffic camera
+
+[`traffic.html`](https://markyangl.github.io/lens/traffic.html) is a small speed and lane enforcement camera, written from scratch with no computer-vision library. It watches a procedurally generated highway, so no real vehicles, plates or footage are involved.
+
+```
+frame ──GPU──► background model ─► |frame − bg| > τ ─► 2× max-pool ─► opening ─► closing ─► readPixels
+                                                                                              │
+      ┌───────────────────────────────────────────CPU───────────────────────────────────────────┘
+      ▼
+connected components ─► IoU tracker ─► calibration: distance, speed, lane ─► violations
+                              │
+                              └─► vehicle crop ─► plate: locate ─► Otsu ─► segment ─► template match + syntax
+```
+
+- **Motion detection on the GPU.** A per-pixel running-average background lives in a half-float texture (`RGBA16F`). It adapts quickly where the pixel matches the road and almost not at all where something moves, so passing cars do not burn in. The difference mask is max-pooled to half resolution and cleaned with an opening and a closing: six shader passes per frame, then one readback.
+- **Tracking.** 4-connected components give one box per vehicle. A greedy IoU tracker links boxes across frames.
+- **Speed from a calibrated camera.** The simulator renders through a pinhole model (focal length 1500 px, mounted 5 m above the road). Inverting it maps the bottom edge of a box, where the tyres touch the road, to a distance: `Z = f·h / (y − y₀)`. Speed is the least-squares slope of distance over time inside the 20–60 m zone, which averages out per-frame jitter.
+- **Lane violations.** The same model gives each vehicle's lateral position. A crossing of the double yellow line counts once the vehicle has been clearly on one side for 5 frames, then clearly on the other, so box jitter cannot fake one. Changing lanes across the dashed line is legal and is not flagged.
+- **Plate reading.** When a vehicle is close, its crop is searched for the window with the densest vertical edges (plates have a standard size, so the window size follows from the vehicle's width). The plate is binarised with Otsu's method. Character-sized dark components on a shared baseline become the characters; the border and the small state header are rejected by size. Each character is resampled to 12×20 and matched against glyphs rendered in the plate font by normalised cross-correlation. The plate syntax (digit, 3 letters, 3 digits) restricts each position, which removes 0/O, 1/I, 8/B and 5/S confusions. The most confident of several reads is kept.
+- **Scored against ground truth.** The simulator knows every car's true plate, speed and lane changes. The detector never reads them; the page only uses them to score its answers.
+
+Typical results on fixed seeds in headless Chromium: 100% of plates read correctly (17/17 and 22/22), mean speed error 0.6–0.9%, and every double-line crossing caught (4/4 and 6/6) with no false alarms. The e2e test requires at least 90% plate accuracy and a speed error under 3%.
+
+| File | Role |
+|---|---|
+| `src/traffic/scene.js` | Highway simulation, camera model, procedural rendering, ground truth |
+| `src/traffic/detector.js` | GPU background subtraction and morphology |
+| `src/traffic/vision.js` | Components, tracker, speed and lane analysis, plate reader (pure functions, unit-tested in Node) |
+| `src/traffic/traffic.js` | Page: main loop, overlay, violation log, scoring |
 
 ## Architecture
 
@@ -73,7 +103,7 @@ npm run serve                                  # then, in another terminal:
 BASE=http://localhost:8000 npm run e2e         # browser test (needs Playwright)
 ```
 
-The e2e test loads every filter, checks that it renders without errors, runs the CPU/GPU comparison and exercises the image upload.
+The e2e test loads every filter, checks that it renders without errors, runs the CPU/GPU comparison, exercises the image upload and runs the traffic camera on a fixed seed. The unit tests cover the CPU reference, the URL codec and the traffic pipeline (tracking, calibration, lane logic and plate reading on synthetic vehicles).
 
 ## Run locally
 
@@ -98,6 +128,12 @@ Lens 是一个在浏览器里运行的实时 GPU 图像处理工具。输入可�
 - 三个帧缓冲轮换，支持多 pass 滤镜，每帧不分配新内存。
 - 用 `texelFetch` 精确读取像素，并用纯 JavaScript 实现的版本逐像素验证 GPU 结果。
 - 零依赖，无构建步骤。
+
+交通摄像头页面（traffic.html）用同一套引擎实现了一个道路违章抓拍摄像头，没有使用任何计算机视觉库，画面是程序生成的模拟高速公路：
+- GPU：半精度浮点背景建模、前景掩码、最大池化、开闭运算。
+- CPU：连通域、IoU 多目标跟踪；根据摄像头标定把目标框下边缘换算成距离，在 20–60 米区间内最小二乘拟合速度；判断压双黄线。
+- 车牌识别：边缘密度定位、Otsu 二值化、字符分割、模板匹配，再用车牌格式约束排除形近字。
+- 结果与模拟器的真实值对比：车牌识别正确率 100%，测速平均误差 1% 以内。
 
 ## License
 
