@@ -8,6 +8,7 @@ import { createHighway, CAMERA, project, groundZ, groundX, ZONE, DOUBLE_LINE_X, 
 import { createDetector } from "./detector.js";
 import { components, createTracker, createAnalyzer, iou, readPlate, normalizeGlyph, homography, applyHomography, fitResidual, DIGITS, LETTERS } from "./vision.js";
 import { T_STRINGS } from "./strings.js";
+import { nextRate } from "./live.js";
 import { detectLang } from "../i18n.js";
 
 const $ = (s) => document.querySelector(s);
@@ -142,7 +143,7 @@ function loadVideo(src, background = null) {
     if (background && background.complete && background.naturalWidth === video.videoWidth) det.seedBackground(background);
     setOverlaySize(video.videoWidth, video.videoHeight);
     resetAnalysis();
-    lastMedia = null;
+    lastMedia = lastPresented = null;
     if (!state.paused) video.play().catch(() => {});
     scheduleVideoFrame();
   }, { once: true });
@@ -258,20 +259,22 @@ let lastMedia = null, lastProc = null;
 function scheduleVideoFrame() {
   if (!video) return;
   const v = video;
-  if (v.requestVideoFrameCallback) v.requestVideoFrameCallback((now, meta) => onVideoFrame(v, meta.mediaTime));
-  else requestAnimationFrame(() => onVideoFrame(v, v.currentTime));
+  if (v.requestVideoFrameCallback) v.requestVideoFrameCallback((now, meta) => onVideoFrame(v, meta.mediaTime, meta.presentedFrames));
+  else requestAnimationFrame(() => onVideoFrame(v, v.currentTime, null));
 }
-function onVideoFrame(v, t) {
+let lastPresented = null;
+function onVideoFrame(v, t, presented) {
   if (v !== video || state.mode !== "video") return;
   scheduleVideoFrame();
   if (t === lastMedia) return;
   if (lastMedia != null && t < lastMedia - 0.5) resetAnalysis(true); // the clip looped: start a new pass
   else if (lastMedia != null) {
-    const dm = t - lastMedia;
-    if (dm > 1.6 / 30) v.playbackRate = Math.max(0.1, v.playbackRate * 0.85);
-    else if (dm < 1.2 / 30 && v.playbackRate < 1) v.playbackRate = Math.min(1, v.playbackRate * 1.05);
+    // slow playback down until every frame gets processed (frame counts, so any frame rate works)
+    const advanced = presented != null && lastPresented != null ? presented - lastPresented : Math.round((t - lastMedia) * 30);
+    v.playbackRate = nextRate(v.playbackRate, advanced);
   }
   lastMedia = t;
+  lastPresented = presented;
   const now = performance.now();
   if (lastProc != null) fps = fps * 0.9 + (1000 / Math.max(1, now - lastProc)) * 0.1;
   lastProc = now;

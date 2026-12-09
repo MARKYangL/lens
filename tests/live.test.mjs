@@ -2,7 +2,7 @@
 // that tells whether a pan-tilt-zoom camera has been moved away from its calibrated view.
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { parseCameras, signature, sceneMatch } from "../src/traffic/live.js";
+import { parseCameras, signature, sceneMatch, nextRate } from "../src/traffic/live.js";
 
 const valid = () => ({
   id: "d7-301", name: "I-105 at Sepulveda", route: "I-105", direction: "West", district: 7,
@@ -76,4 +76,30 @@ test("a change in lighting still matches", () => {
 test("signatures of different sizes never match", () => {
   const g = road();
   assert.equal(sceneMatch(signature(g, W, H, 64), signature(g, W, H, 48)), -1);
+});
+
+// playback pacing for recorded footage: process every frame, whatever the clip's frame rate
+
+test("nextRate slows down when frames were skipped", () => {
+  assert.equal(nextRate(1, 3), 0.85);
+});
+
+test("nextRate speeds back up while every frame is processed", () => {
+  assert.ok(Math.abs(nextRate(0.5, 1) - 0.525) < 1e-9);
+});
+
+test("nextRate keeps a 15 fps clip at full speed when no frame is skipped", () => {
+  let r = 1;
+  for (let i = 0; i < 100; i++) r = nextRate(r, 1);
+  assert.equal(r, 1);
+});
+
+test("nextRate stays within its bounds", () => {
+  let r = 1;
+  for (let i = 0; i < 100; i++) r = nextRate(r, 5);
+  assert.equal(r, 0.02);
+});
+
+test("nextRate holds steady when exactly one frame was skipped", () => {
+  assert.equal(nextRate(0.4, 2), 0.4);
 });

@@ -83,3 +83,15 @@ export function sceneMatch(a, b) {
   for (let i = 0; i < a.length; i++) s += a[i] * b[i];
   return s;
 }
+
+/**
+ * Playback pacing for recorded footage. `advanced` is how many frames the video presented since
+ * the last one we processed (from requestVideoFrameCallback's presentedFrames): 1 means none was
+ * skipped, so creep back towards full speed; more than 2 means the pipeline is falling behind.
+ * Frame counts rather than media time keep it right for 15 fps cameras as well as 30 fps clips.
+ */
+export function nextRate(rate, advanced) {
+  if (advanced > 2) return Math.max(0.02, rate * 0.85);
+  if (advanced <= 1 && rate < 1) return Math.min(1, rate * 1.05);
+  return rate;
+}
