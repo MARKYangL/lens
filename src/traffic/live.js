@@ -1,8 +1,5 @@
-// Live cameras: the registry of calibrated Caltrans feeds, and a scene signature that tells
+// Live cameras: the registry of calibrated Caltrans feeds, and a view check that tells
 // whether a pan-tilt-zoom camera still points where it was calibrated.
-
-/** Below this match score against the reference frame the view counts as moved (see tests/live.test.mjs). */
-export const MOVED_THRESHOLD = 0.6;
 
 const isPoint = (p) => Array.isArray(p) && p.length === 2 && p.every(Number.isFinite);
 const CHECKS = {
@@ -36,57 +33,72 @@ export function parseCameras(json) {
   return cams;
 }
 
-/**
- * Edge signature of a grayscale frame: box-downsampled to `out` pixels wide, Sobel gradient
- * magnitude, then zero row and column means and unit length, so that sceneMatch is a plain dot product.
- * Edges rather than brightness keep it steady through changes in light.
- */
-export function signature(gray, w, h, out = 64) {
-  const ow = out, oh = Math.max(3, Math.round((out * h) / w));
-  const small = new Float32Array(ow * oh);
-  for (let y = 0; y < oh; y++) {
-    const y0 = Math.floor((y * h) / oh), y1 = Math.max(y0 + 1, Math.floor(((y + 1) * h) / oh));
-    for (let x = 0; x < ow; x++) {
-      const x0 = Math.floor((x * w) / ow), x1 = Math.max(x0 + 1, Math.floor(((x + 1) * w) / ow));
-      let s = 0;
-      for (let yy = y0; yy < y1; yy++) for (let xx = x0; xx < x1; xx++) s += gray[yy * w + xx];
-      small[y * ow + x] = s / ((y1 - y0) * (x1 - x0));
-    }
-  }
-  const sig = new Float32Array(ow * oh);
-  const at = (x, y) => small[Math.min(oh - 1, Math.max(0, y)) * ow + Math.min(ow - 1, Math.max(0, x))];
-  for (let y = 0; y < oh; y++) for (let x = 0; x < ow; x++) {
+/** Edge map of a grayscale thumbnail: Sobel magnitude of log brightness, so a dim night frame
+ * keeps the same edges as the day, with each row's and column's mean removed, so a horizon or a
+ * long kerb that looks the same after a pan along it does not hide the move. */
+function edges(gray, w, h) {
+  const L = new Float32Array(w * h);
+  for (let i = 0; i < L.length; i++) L[i] = Math.log(1 + gray[i]);
+  const at = (x, y) => L[Math.min(h - 1, Math.max(0, y)) * w + Math.min(w - 1, Math.max(0, x))];
+  const e = new Float32Array(w * h);
+  for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) {
     const gx = at(x + 1, y - 1) + 2 * at(x + 1, y) + at(x + 1, y + 1) - at(x - 1, y - 1) - 2 * at(x - 1, y) - at(x - 1, y + 1);
     const gy = at(x - 1, y + 1) + 2 * at(x, y + 1) + at(x + 1, y + 1) - at(x - 1, y - 1) - 2 * at(x, y - 1) - at(x + 1, y - 1);
-    sig[y * ow + x] = Math.hypot(gx, gy);
+    e[y * w + x] = Math.hypot(gx, gy);
   }
-  // remove each row's and each column's mean: a horizon or a long kerb looks the same after a
-  // pan along it, and would otherwise hide the move
-  for (let y = 0; y < oh; y++) {
+  for (let y = 0; y < h; y++) {
     let m = 0;
-    for (let x = 0; x < ow; x++) m += sig[y * ow + x];
-    m /= ow;
-    for (let x = 0; x < ow; x++) sig[y * ow + x] -= m;
+    for (let x = 0; x < w; x++) m += e[y * w + x];
+    for (let x = 0; x < w; x++) e[y * w + x] -= m / w;
   }
-  for (let x = 0; x < ow; x++) {
+  for (let x = 0; x < w; x++) {
     let m = 0;
-    for (let y = 0; y < oh; y++) m += sig[y * ow + x];
-    m /= oh;
-    for (let y = 0; y < oh; y++) sig[y * ow + x] -= m;
+    for (let y = 0; y < h; y++) m += e[y * w + x];
+    for (let y = 0; y < h; y++) e[y * w + x] -= m / h;
   }
-  let norm = 0;
-  for (let i = 0; i < sig.length; i++) norm += sig[i] * sig[i];
-  norm = Math.sqrt(norm) || 1;
-  for (let i = 0; i < sig.length; i++) sig[i] /= norm;
-  return sig;
+  return e;
 }
 
-/** Normalised cross-correlation of two signatures, in [-1, 1]; -1 when their sizes differ. */
-export function sceneMatch(a, b) {
-  if (a.length !== b.length) return -1;
-  let s = 0;
-  for (let i = 0; i < a.length; i++) s += a[i] * b[i];
-  return s;
+const SCALES = [0.87, 0.93, 1, 1.07, 1.15];
+const SHIFT_X = 8, SHIFT_Y = 6, MARGIN = 12;
+/** Below this best alignment score the frame is not the calibrated scene at all. */
+const MIN_MATCH = 0.3;
+
+/**
+ * Is `cur` (the live frame) the calibrated view `ref`? Both are w x h grayscale thumbnails.
+ * Rather than one similarity score against a threshold, which a dark frame fails as readily as
+ * a turned camera, this finds where the live frame lines up best with the reference over small
+ * shifts and zooms: a camera that has not moved lines up best where it is, however dim, and one
+ * that was panned, tilted or zoomed lines up best somewhere else. Moved if the best alignment is
+ * not the identity (within 2 px, scale 1) or nothing lines up at all.
+ * Returns { moved, score (at identity), best: { score, scale, dx, dy } }.
+ */
+export function viewCheck(ref, cur, w, h) {
+  const a = edges(ref, w, h), b = edges(cur, w, h);
+  const cx = (w - 1) / 2, cy = (h - 1) / 2;
+  const ncc = (s, dx, dy) => {
+    let sa = 0, sb = 0, saa = 0, sbb = 0, sab = 0, n = 0;
+    for (let y = MARGIN; y < h - MARGIN; y++) {
+      const v = Math.round(cy + s * (y - cy) + dy);
+      if (v < 0 || v >= h) continue;
+      for (let x = MARGIN; x < w - MARGIN; x++) {
+        const u = Math.round(cx + s * (x - cx) + dx);
+        if (u < 0 || u >= w) continue;
+        const p = a[y * w + x], q = b[v * w + u];
+        sa += p; sb += q; saa += p * p; sbb += q * q; sab += p * q; n++;
+      }
+    }
+    const va = saa - (sa * sa) / n, vb = sbb - (sb * sb) / n;
+    return va > 0 && vb > 0 ? (sab - (sa * sb) / n) / Math.sqrt(va * vb) : 0;
+  };
+  const score = ncc(1, 0, 0);
+  let best = { score, scale: 1, dx: 0, dy: 0 };
+  for (const s of SCALES) for (let dy = -SHIFT_Y; dy <= SHIFT_Y; dy += 2) for (let dx = -SHIFT_X; dx <= SHIFT_X; dx += 2) {
+    const r = ncc(s, dx, dy);
+    if (r > best.score) best = { score: r, scale: s, dx, dy };
+  }
+  const identity = best.scale === 1 && Math.abs(best.dx) <= 2 && Math.abs(best.dy) <= 2;
+  return { moved: !identity || best.score < MIN_MATCH, score, best };
 }
 
 /**

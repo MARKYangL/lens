@@ -1,9 +1,9 @@
-// Unit tests for the live-camera helpers: registry parsing and the scene signature
+// Unit tests for the live-camera helpers: registry parsing and the view check
 // that tells whether a pan-tilt-zoom camera has been moved away from its calibrated view.
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync, existsSync } from "node:fs";
-import { parseCameras, signature, sceneMatch, nextRate, MOVED_THRESHOLD, refSize } from "../src/traffic/live.js";
+import { parseCameras, viewCheck, nextRate, refSize } from "../src/traffic/live.js";
 
 const valid = () => ({
   id: "d7-301", name: "I-105 at Sepulveda", route: "I-105", direction: "West", district: 7,
@@ -55,29 +55,36 @@ function road() {
 const sample = (g, x, y) => g[Math.min(H - 1, Math.max(0, Math.round(y))) * W + Math.min(W - 1, Math.max(0, Math.round(x)))];
 const warp = (g, f) => { const o = new Float32Array(W * H); for (let y = 0; y < H; y++) for (let x = 0; x < W; x++) { const [sx, sy] = f(x, y); o[y * W + x] = sample(g, sx, sy); } return o; };
 
-test("the same view matches itself", () => {
+test("the same view is not moved", () => {
   const g = road();
-  assert.ok(sceneMatch(signature(g, W, H), signature(g, W, H)) > 0.99);
+  const v = viewCheck(g, g, W, H);
+  assert.equal(v.moved, false);
+  assert.ok(v.score > 0.99);
 });
 
-test("a pan by 8% of the width no longer matches", () => {
-  const g = road(), panned = warp(g, (x, y) => [x + 0.08 * W, y]);
-  assert.ok(sceneMatch(signature(g, W, H), signature(panned, W, H)) < 0.5);
-});
-
-test("a 1.25x zoom no longer matches", () => {
-  const g = road(), zoomed = warp(g, (x, y) => [W / 2 + (x - W / 2) / 1.25, H / 2 + (y - H / 2) / 1.25]);
-  assert.ok(sceneMatch(signature(g, W, H), signature(zoomed, W, H)) < 0.5);
-});
-
-test("a change in lighting still matches", () => {
-  const g = road(), dim = g.map((v) => v * 0.6 + 20);
-  assert.ok(sceneMatch(signature(g, W, H), signature(dim, W, H)) > 0.9);
-});
-
-test("signatures of different sizes never match", () => {
+test("a pan by 8% of the width is moved", () => {
   const g = road();
-  assert.equal(sceneMatch(signature(g, W, H, 64), signature(g, W, H, 48)), -1);
+  assert.equal(viewCheck(g, warp(g, (x, y) => [x + 0.08 * W, y]), W, H).moved, true);
+});
+
+test("a tilt by 8% of the height is moved", () => {
+  const g = road();
+  assert.equal(viewCheck(g, warp(g, (x, y) => [x, y + 0.08 * H]), W, H).moved, true);
+});
+
+test("a 1.25x zoom is moved", () => {
+  const g = road();
+  assert.equal(viewCheck(g, warp(g, (x, y) => [W / 2 + (x - W / 2) / 1.25, H / 2 + (y - H / 2) / 1.25]), W, H).moved, true);
+});
+
+test("a change in lighting is not moved", () => {
+  const g = road();
+  assert.equal(viewCheck(g, g.map((v) => v * 0.4 + 10), W, H).moved, false);
+});
+
+test("an unrelated view is moved", () => {
+  const g = road(), other = warp(g, (x, y) => [W - x, H - y]);
+  assert.equal(viewCheck(g, other, W, H).moved, true);
 });
 
 // playback pacing for recorded footage: process every frame, whatever the clip's frame rate
@@ -138,18 +145,18 @@ test("every camera's reference thumbnail exists", () => {
   for (const c of parseCameras(registry)) assert.ok(existsSync(new URL("../" + c.reference, import.meta.url)), c.reference);
 });
 
-// recorded frames of each live camera: a later frame (other light, other traffic) must still
-// match its reference, and the same frame panned 5% or zoomed 1.15x must not
+// recorded frames of each live camera: later frames (other light, other traffic, night) must
+// still be the calibrated view, and the same daytime frame panned 5% or zoomed 1.15x must not
 const gray = (f) => new Uint8Array(readFileSync(new URL("./fixtures/cams/" + f, import.meta.url)));
 for (const c of parseCameras(registry).filter((c) => c.stream)) {
   const fx = (k) => new URL(`./fixtures/cams/${c.id}-${k}.gray`, import.meta.url);
   if (!existsSync(fx("later"))) continue;
   const [rw, rh] = refSize(c);
-  const ref = signature(new Uint8Array(readFileSync(new URL("../" + c.reference, import.meta.url))), rw, rh);
-  test(`${c.id}: a later frame matches its reference`, () => {
-    assert.ok(sceneMatch(ref, signature(gray(`${c.id}-later.gray`), rw, rh)) > MOVED_THRESHOLD);
+  const ref = new Uint8Array(readFileSync(new URL("../" + c.reference, import.meta.url)));
+  test(`${c.id}: later frames, day and night, are the calibrated view`, () => {
+    for (const k of ["later", "dark"]) if (existsSync(fx(k))) assert.equal(viewCheck(ref, gray(`${c.id}-${k}.gray`), rw, rh).moved, false, k);
   });
-  test(`${c.id}: a panned or zoomed view does not`, () => {
-    for (const k of ["pan", "zoom"]) assert.ok(sceneMatch(ref, signature(gray(`${c.id}-${k}.gray`), rw, rh)) < MOVED_THRESHOLD, k);
+  test(`${c.id}: a panned or zoomed view is moved`, () => {
+    for (const k of ["pan", "zoom"]) assert.equal(viewCheck(ref, gray(`${c.id}-${k}.gray`), rw, rh).moved, true, k);
   });
 }

@@ -89,7 +89,7 @@ Typical results on fixed seeds in headless Chromium: 100% of plates read correct
 | `src/traffic/scene.js` | Highway simulation, camera model, procedural rendering, ground truth |
 | `src/traffic/detector.js` | GPU background subtraction, shadow suppression, shake tolerance, morphology |
 | `src/traffic/vision.js` | Components, tracker, homography, speed and lane analysis, plate reader (pure functions, unit-tested in Node) |
-| `src/traffic/live.js` | Camera registry validation, the moved-camera scene signature, playback pacing (pure functions, unit-tested) |
+| `src/traffic/live.js` | Camera registry validation, the moved-camera view check (day and night), playback pacing (pure functions, unit-tested) |
 | `src/traffic/traffic.js` | Page: simulation, video and live sources, calibration handles, overlay, violation log, scoring |
 | `cameras.json`, `media/cams/` | Live camera registry and reference thumbnails |
 | `media/` | The real-footage clip (WebM and MP4), its median background, [credits](media/CREDITS.md) |

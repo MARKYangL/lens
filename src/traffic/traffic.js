@@ -8,7 +8,7 @@ import { createHighway, CAMERA, project, groundZ, groundX, ZONE, DOUBLE_LINE_X, 
 import { createDetector } from "./detector.js";
 import { components, createTracker, createAnalyzer, iou, readPlate, normalizeGlyph, homography, applyHomography, fitResidual, DIGITS, LETTERS } from "./vision.js";
 import { T_STRINGS } from "./strings.js";
-import { nextRate, parseCameras, signature, sceneMatch, refSize, MOVED_THRESHOLD } from "./live.js";
+import { nextRate, parseCameras, viewCheck, refSize } from "./live.js";
 import { detectLang } from "../i18n.js";
 
 const $ = (s) => document.querySelector(s);
@@ -237,7 +237,7 @@ async function startLive(id) {
   live.moved = { value: false, reason: null, score: null, ever: false };
   const [rw, rh] = refSize(cam);
   camRef = null;
-  fetch(cam.reference).then((r) => r.arrayBuffer()).then((b) => { if (cam === pick) camRef = signature(new Uint8Array(b), rw, rh); }).catch(() => {});
+  fetch(cam.reference).then((r) => r.arrayBuffer()).then((b) => { if (cam === pick) camRef = new Uint8Array(b); }).catch(() => {});
   applyLang();
   if (videoParam) loadVideo(videoParam, null, { loop: false });
   else if (cam.stream) loadVideo(cam.stream, null, { loop: false, hlsStream: true });
@@ -258,8 +258,8 @@ function checkView(v) {
     x.drawImage(v, 0, 0, rw, rh);
     const d = x.getImageData(0, 0, rw, rh).data, g = new Uint8Array(rw * rh);
     for (let i = 0; i < g.length; i++) g[i] = (d[i * 4] * 77 + d[i * 4 + 1] * 150 + d[i * 4 + 2] * 29) >> 8;
-    const score = sceneMatch(camRef, signature(g, rw, rh));
-    moved = { value: score < MOVED_THRESHOLD, reason: score < MOVED_THRESHOLD ? "scene" : null, score };
+    const c = viewCheck(camRef, g, rw, rh);
+    moved = { value: c.moved, reason: c.moved ? "scene" : null, score: c.score };
   } else return; // reference not loaded yet: check again on the next frame
   if (moved.value && !live.moved.value) resetAnalysis(true);
   live.moved = { ...moved, ever: live.moved.ever || moved.value };
