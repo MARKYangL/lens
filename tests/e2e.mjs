@@ -100,5 +100,20 @@ await page.waitForTimeout(10000);
 const mv = await page.evaluate(() => window.__traffic);
 check(mv.moved.reason === "size" && mv.moved.ever && mv.stats.measured === 0 && mv.mediaSeconds === 0, `size mismatch counts as moved and measures nothing (${mv.moved.reason}, ${mv.stats.measured})`);
 
+// a camera whose reference thumbnail cannot be loaded must not measure blind
+errors.length = 0;
+await page.route("**/media/cams/test-i495.gray", (r) => r.fulfill({ status: 404, body: "" }));
+await page.goto(`${BASE}/traffic.html?src=live&cam=test-i495&video=media/i495.webm&lang=en`);
+await page.waitForFunction(() => window.__traffic && window.__traffic.mode === "live" && window.__traffic.time > 8, null, { timeout: 120000, polling: 500 });
+const nr = await page.evaluate(() => window.__traffic);
+check(nr.moved.reason === "reference" && nr.moved.ever && nr.stats.measured === 0 && nr.mediaSeconds === 0, `missing reference counts as moved and measures nothing (${nr.moved.reason}, ${nr.stats.measured})`);
+await page.unroute("**/media/cams/test-i495.gray");
+
+// the collector asks for a last view check when its window ends
+await page.goto(`${BASE}/traffic.html?src=live&cam=test-i495&video=media/i495.webm&lang=en`);
+await page.waitForFunction(() => window.__traffic && window.__traffic.mode === "live" && window.__traffic.mediaSeconds > 1, null, { timeout: 120000, polling: 500 });
+const now = await page.evaluate(() => window.__traffic.checkNow());
+check(now && now.value === false && now.score > 0.3, `checkNow re-checks the view on demand (${now && now.score})`);
+
 await browser.close();
 process.exit(failed ? 1 : 0);

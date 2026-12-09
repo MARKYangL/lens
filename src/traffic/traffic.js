@@ -63,7 +63,7 @@ useCalibration(CLIP);
 // tests); the camera's calibration and moved check still apply.
 const videoParam = params.get("video");
 let cams = null, cam = null, camRef = null;
-const live = { seconds: 0, ok: false, nextCheck: 0, moved: { value: false, reason: null, score: null, ever: false } };
+const live = { seconds: 0, ok: false, nextCheck: 0, checked: false, moved: { value: false, reason: null, score: null, ever: false } };
 async function loadCameras() {
   if (!cams) cams = parseCameras(await (await fetch("cameras.json")).json());
   return cams;
@@ -235,9 +235,14 @@ async function startLive(id) {
   $("#limit").value = Math.min(85, Math.max(50, state.limitMph));
   live.seconds = 0; live.ok = false; live.nextCheck = 0;
   live.moved = { value: false, reason: null, score: null, ever: false };
+  live.checked = false; // nothing is measured until the first view check has passed
   const [rw, rh] = refSize(cam);
   camRef = null;
-  fetch(cam.reference).then((r) => r.arrayBuffer()).then((b) => { if (cam === pick) camRef = new Uint8Array(b); }).catch(() => {});
+  // without its reference the view cannot be checked, so the camera counts as moved: never measure blind
+  fetch(cam.reference)
+    .then((r) => { if (!r.ok) throw new Error(String(r.status)); return r.arrayBuffer(); })
+    .then((b) => { if (cam !== pick) return; if (b.byteLength !== rw * rh) throw new Error("size"); camRef = new Uint8Array(b); })
+    .catch(() => { if (cam === pick) live.moved = { value: true, reason: "reference", score: null, ever: true }; });
   applyLang();
   if (videoParam) loadVideo(videoParam, null, { loop: false });
   else if (cam.stream) loadVideo(cam.stream, null, { loop: false, hlsStream: true });
@@ -260,9 +265,10 @@ function checkView(v) {
     for (let i = 0; i < g.length; i++) g[i] = (d[i * 4] * 77 + d[i * 4 + 1] * 150 + d[i * 4 + 2] * 29) >> 8;
     const c = viewCheck(camRef, g, rw, rh);
     moved = { value: c.moved, reason: c.moved ? "scene" : null, score: c.score };
-  } else return; // reference not loaded yet: check again on the next frame
+  } else return; // reference not loaded yet (or failed: then moved stays "reference"); check again on the next frame
   if (moved.value && !live.moved.value) resetAnalysis(true);
   live.moved = { ...moved, ever: live.moved.ever || moved.value };
+  live.checked = true;
   live.nextCheck = (v.currentTime || 0) + 30;
 }
 
@@ -362,7 +368,7 @@ function onVideoFrame(v, t, presented) {
     live.ok = true;
     if (!camRef || t >= live.nextCheck || live.nextCheck - t > 60) checkView(v);
     // analysed media time: after the warm-up, while the view is the calibrated one
-    if (det.ready && !live.moved.value && lastMedia != null && t > lastMedia) live.seconds += Math.min(1, t - lastMedia);
+    if (det.ready && live.checked && !live.moved.value && lastMedia != null && t > lastMedia) live.seconds += Math.min(1, t - lastMedia);
   }
   if (lastMedia != null && t < lastMedia - 0.5) { resetAnalysis(true); firstFrame = null; } // the clip looped: start a new pass
   else if (lastMedia != null && !liveStream()) {
@@ -375,7 +381,7 @@ function onVideoFrame(v, t, presented) {
   }
   lastMedia = t;
   lastPresented = presented;
-  if (state.mode === "live" && live.moved.value) { publishLive(t); return; } // not the calibrated view: measure nothing
+  if (state.mode === "live" && (live.moved.value || !live.checked)) { publishLive(t); return; } // not (yet) the calibrated view: measure nothing
   const now = performance.now();
   if (lastProc != null) fps = fps * 0.9 + (1000 / Math.max(1, now - lastProc)) * 0.1;
   lastProc = now;
@@ -606,6 +612,9 @@ function publishLive(t, measured = [...records.values()].filter((r) => r.speed !
     mode: "live", cam: cam.id, time: t, mediaSeconds: live.seconds, streamOk: live.ok, moved: { ...live.moved },
     stats: stats || { tracks: 0, measured: 0, meanSpeed: null, medianSpeed: null, towards: 0, away: 0, violations: 0 },
     vehicles: () => measured.map((r) => ({ id: r.id, speed: r.speed, dir: r.dir })),
+    // a view check on the current frame, for the collector at the end of its window (a turn in
+    // the last half minute would otherwise go unseen until the next scheduled check)
+    checkNow: () => { if (video && video.readyState >= 2) checkView(video); return { ...live.moved }; },
   };
 }
 
