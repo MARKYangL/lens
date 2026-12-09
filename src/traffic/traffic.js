@@ -8,14 +8,14 @@ import { createHighway, CAMERA, project, groundZ, groundX, ZONE, DOUBLE_LINE_X, 
 import { createDetector } from "./detector.js";
 import { components, createTracker, createAnalyzer, iou, readPlate, normalizeGlyph, homography, applyHomography, fitResidual, DIGITS, LETTERS } from "./vision.js";
 import { T_STRINGS } from "./strings.js";
-import { nextRate } from "./live.js";
+import { nextRate, parseCameras, signature, sceneMatch, refSize, MOVED_THRESHOLD } from "./live.js";
 import { detectLang } from "../i18n.js";
 
 const $ = (s) => document.querySelector(s);
 const params = new URLSearchParams(location.search);
 const state = {
   lang: detectLang(),
-  mode: params.get("src") === "video" ? "video" : "sim",
+  mode: ["video", "live"].includes(params.get("src")) ? params.get("src") : "sim",
   view: 0,
   limitMph: 65,
   paused: false,
@@ -25,7 +25,7 @@ const state = {
 
 /* ---------------- real footage: clip and calibration ---------------- */
 // US standard markings: 12 ft lanes, 10 ft dashes every 40 ft
-const US_LANE = 3.6576, US_CYCLE = 12.192;
+const US_LANE = 3.6576, US_CYCLE = 12.192; // federal; California freeways use 12 ft + 36 ft (see cameras.json)
 // Four dash starts on two adjacent lane lines, 3 dash cycles apart, measured on a
 // car-free median frame of the clip (see README). Pixel coordinates of the 960×540 video.
 const CLIP = {
@@ -35,18 +35,41 @@ const CLIP = {
   cycles: 3,
   // per-pixel median of the clip: the empty road, as a camera that has been running a while knows it
   background: "media/i495-background.jpg",
+  dashCycleM: US_CYCLE,
+  laneM: US_LANE,
   postedMph: 55, // posted limit on this stretch of the Capital Beltway
   limitMph: 65, // demo threshold: most traffic here flows above the posted limit
 };
-const cal = { points: CLIP.points.map((p) => [...p]), cycles: CLIP.cycles, H: null, Hinv: null };
+/** The calibration in use, and the one "Reset points" returns to (the clip's or the live camera's). */
+const cal = { points: null, cycles: 3, cycleM: US_CYCLE, laneM: US_LANE, roi: null, H: null, Hinv: null };
+let calBase = CLIP;
+function useCalibration(base) {
+  calBase = base;
+  Object.assign(cal, { points: base.points.map((p) => [...p]), cycles: base.cycles, cycleM: base.dashCycleM, laneM: base.laneM, roi: base.roi || null });
+  $("#cycles").value = cal.cycles;
+  calibrate();
+}
 function calibrate() {
-  const L = cal.cycles * US_CYCLE;
-  const road = [[0, 0], [US_LANE, 0], [US_LANE, L], [0, L]];
+  const L = cal.cycles * cal.cycleM;
+  const road = [[0, 0], [cal.laneM, 0], [cal.laneM, L], [0, L]];
   cal.H = homography(cal.points, road);
   cal.Hinv = homography(road, cal.points);
   cal.zone = { start: 0, end: L };
 }
-calibrate();
+useCalibration(CLIP);
+
+/* ---------------- live cameras ---------------- */
+// Caltrans feeds from cameras.json. ?video= replaces the stream with a recorded file (the collector,
+// tests); the camera's calibration and moved check still apply.
+const videoParam = params.get("video");
+let cams = null, cam = null, camRef = null;
+const live = { seconds: 0, ok: false, nextCheck: 0, moved: { value: false, reason: null, score: null, ever: false } };
+async function loadCameras() {
+  if (!cams) cams = parseCameras(await (await fetch("cameras.json")).json());
+  return cams;
+}
+const real = () => state.mode !== "sim"; // recorded clip, upload or live camera
+const liveStream = () => state.mode === "live" && !videoParam; // real time: playback cannot be slowed
 
 /* ---------------- language ---------------- */
 const tr = (k) => T_STRINGS[state.lang][k] ?? T_STRINGS.en[k] ?? k;
@@ -56,9 +79,11 @@ function applyLang() {
   document.querySelectorAll("[data-t]").forEach((el) => (el.textContent = tr(el.dataset.t)));
   document.querySelectorAll("#lang [data-l]").forEach((s) => s.classList.toggle("on", s.dataset.l === state.lang));
   $("#pause").textContent = tr(state.paused ? "resume" : "pause");
-  $("#calib-hint").textContent = tr("calibHint").replace("{n}", cal.cycles);
-  $("#reset").textContent = tr(state.mode === "video" ? "restart" : "reset");
-  $("#log-empty").textContent = tr(state.mode === "video" ? "logEmptyVideo" : "logEmpty");
+  const ft = (m) => String(Math.round(m / 0.3048));
+  $("#calib-hint").textContent = tr("calibHint").replace("{n}", cal.cycles).replace("{lane}", ft(cal.laneM)).replace("{cycle}", ft(cal.cycleM)).replace("{cycleM}", cal.cycleM.toFixed(2));
+  $("#reset").textContent = tr({ sim: "reset", video: "restart", live: "reconnect" }[state.mode]);
+  $("#log-empty").textContent = tr(real() ? "logEmptyVideo" : "logEmpty");
+  if (cam) $("#cam-name").textContent = `${cam.route} · ${cam.place}` + (cam.district ? ` · Caltrans D${cam.district}` : "");
   showLimit();
   renderLog();
 }
@@ -134,10 +159,25 @@ function setOverlaySize(w, h) {
 
 /** Real footage: the bundled clip or a file. Plate reading stays off for real vehicles. */
 let loadToken = null; // the most recent request wins
-function loadVideo(src, background = null) {
+let hls = null;
+function loadVideo(src, background = null, { loop = true, hlsStream = false } = {}) {
   if (video) { video.pause(); if (video.src.startsWith("blob:")) URL.revokeObjectURL(video.src); }
+  if (hls) { hls.destroy(); hls = null; }
   video = document.createElement("video");
-  Object.assign(video, { muted: true, loop: true, playsInline: true, src, preload: "auto" });
+  video.crossOrigin = "anonymous"; // live feeds and local recordings come from other origins; WebGL needs CORS
+  Object.assign(video, { muted: true, loop, playsInline: true, preload: "auto" });
+  if (!hlsStream || video.canPlayType("application/vnd.apple.mpegurl")) video.src = src;
+  else {
+    const v = video;
+    import("../vendor/hls.light.min.mjs").then(({ default: Hls }) => {
+      if (v !== video) return;
+      if (!Hls.isSupported()) return showError("liveError");
+      hls = new Hls({ liveSyncDurationCount: 2 });
+      hls.on(Hls.Events.ERROR, (_, d) => { if (d.fatal) { live.ok = false; showError("liveError"); } });
+      hls.loadSource(src);
+      hls.attachMedia(v);
+    });
+  }
   video.addEventListener("loadedmetadata", () => {
     det.resize(video.videoWidth, video.videoHeight);
     if (background && background.complete && background.naturalWidth === video.videoWidth) det.seedBackground(background);
@@ -147,22 +187,27 @@ function loadVideo(src, background = null) {
     if (!state.paused) video.play().catch(() => {});
     scheduleVideoFrame();
   }, { once: true });
-  video.addEventListener("error", () => { $("#error").textContent = tr("videoError"); $("#error").hidden = false; });
+  video.addEventListener("error", () => { live.ok = false; showError(state.mode === "live" ? "liveError" : "videoError"); });
 }
+function showError(key) { $("#error").textContent = tr(key); $("#error").hidden = false; }
 
 function setMode(mode, { clip = true } = {}) {
   state.mode = mode;
-  document.body.classList.toggle("mode-video", mode === "video");
+  document.body.classList.toggle("mode-video", mode !== "sim"); // .video-only: anything with real footage
+  document.body.classList.toggle("mode-live", mode === "live");
   document.body.classList.toggle("mode-sim", mode === "sim");
   document.querySelectorAll("#sources button").forEach((b) => b.classList.toggle("on", b.dataset.src === mode));
-  det.options.shadows = det.options.jitter = mode === "video";
-  det.options.close = mode === "video" ? 2 : 3;
+  det.options.shadows = det.options.jitter = mode !== "sim";
+  det.options.close = mode !== "sim" ? 2 : 3;
   state.limitMph = mode === "video" ? CLIP.limitMph : 65;
   $("#limit").value = state.limitMph;
   $("#error").hidden = true;
   if (mode === "sim") {
     if (video) video.pause();
     newScene();
+  } else if (mode === "live") {
+    scene = null;
+    startLive(params.get("cam"));
   } else {
     scene = null;
     if (clip) {
@@ -175,10 +220,56 @@ function setMode(mode, { clip = true } = {}) {
   applyLang();
 }
 
+/** Live camera: its calibration, reference view and stream (or the ?video= recording). */
+async function startLive(id) {
+  const token = (loadToken = {});
+  const list = await loadCameras().catch(() => null);
+  if (token !== loadToken) return;
+  if (!list) return showError("liveError");
+  const pick = list.find((c) => c.id === id) || list.find((c) => c.stream);
+  cam = pick;
+  const sel = $("#cam");
+  sel.replaceChildren(...list.filter((c) => c.stream || c.id === pick.id).map((c) => new Option(c.name, c.id, false, c.id === pick.id)));
+  useCalibration(cam);
+  state.limitMph = cam.postedMph + 10; // speeding: more than 10 mph over the posted limit
+  $("#limit").value = Math.min(85, Math.max(50, state.limitMph));
+  live.seconds = 0; live.ok = false; live.nextCheck = 0;
+  live.moved = { value: false, reason: null, score: null, ever: false };
+  const [rw, rh] = refSize(cam);
+  camRef = null;
+  fetch(cam.reference).then((r) => r.arrayBuffer()).then((b) => { if (cam === pick) camRef = signature(new Uint8Array(b), rw, rh); }).catch(() => {});
+  applyLang();
+  if (videoParam) loadVideo(videoParam, null, { loop: false });
+  else if (cam.stream) loadVideo(cam.stream, null, { loop: false, hlsStream: true });
+  else showError("liveError");
+}
+
+/** Has the pan-tilt-zoom camera been turned away from its calibrated view? Wrong size counts too. */
+const thumb = document.createElement("canvas");
+function checkView(v) {
+  let moved = live.moved;
+  // a pixel of rounding is normal (display aspect), a different encoder resolution is not
+  const off = (a, b) => Math.abs(a - b) > 0.02 * b;
+  if (off(v.videoWidth, cam.size[0]) || off(v.videoHeight, cam.size[1])) moved = { value: true, reason: "size", score: null };
+  else if (camRef) {
+    const [rw, rh] = refSize(cam);
+    thumb.width = rw; thumb.height = rh;
+    const x = thumb.getContext("2d", { willReadFrequently: true });
+    x.drawImage(v, 0, 0, rw, rh);
+    const d = x.getImageData(0, 0, rw, rh).data, g = new Uint8Array(rw * rh);
+    for (let i = 0; i < g.length; i++) g[i] = (d[i * 4] * 77 + d[i * 4 + 1] * 150 + d[i * 4 + 2] * 29) >> 8;
+    const score = sceneMatch(camRef, signature(g, rw, rh));
+    moved = { value: score < MOVED_THRESHOLD, reason: score < MOVED_THRESHOLD ? "scene" : null, score };
+  } else return; // reference not loaded yet: check again on the next frame
+  if (moved.value && !live.moved.value) resetAnalysis(true);
+  live.moved = { ...moved, ever: live.moved.ever || moved.value };
+  live.nextCheck = (v.currentTime || 0) + 30;
+}
+
 /* ---------------- per-vehicle bookkeeping ---------------- */
 function recordOf(id) {
   let r = records.get(id);
-  if (!r) records.set(id, (r = { id, plate: null, plateConf: -1, plateDone: false, attempts: 0, carImg: null, plateImg: null, carArea: 0, votes: new Map(), gtV: [], speed: null, dir: 0, crossed: false, violations: [] }));
+  if (!r) records.set(id, (r = { id, plate: null, plateConf: -1, plateDone: false, attempts: 0, carImg: null, plateImg: null, carArea: 0, passed: false, votes: new Map(), gtV: [], speed: null, dir: 0, crossed: false, violations: [] }));
   return r;
 }
 const toCam = (b) => ({ x0: b.x0 * det.scale, y0: b.y0 * det.scale, x1: (b.x1 + 1) * det.scale - 1, y1: (b.y1 + 1) * det.scale - 1 });
@@ -264,11 +355,17 @@ function scheduleVideoFrame() {
 }
 let lastPresented = null, firstFrame = null; // frame counter, and where the frame-rate estimate starts
 function onVideoFrame(v, t, presented) {
-  if (v !== video || state.mode !== "video") return;
+  if (v !== video || !real()) return;
   scheduleVideoFrame();
   if (t === lastMedia) return;
+  if (state.mode === "live") {
+    live.ok = true;
+    if (!camRef || t >= live.nextCheck || live.nextCheck - t > 60) checkView(v);
+    // analysed media time: after the warm-up, while the view is the calibrated one
+    if (det.ready && !live.moved.value && lastMedia != null && t > lastMedia) live.seconds += Math.min(1, t - lastMedia);
+  }
   if (lastMedia != null && t < lastMedia - 0.5) { resetAnalysis(true); firstFrame = null; } // the clip looped: start a new pass
-  else if (lastMedia != null) {
+  else if (lastMedia != null && !liveStream()) {
     // slow playback down until enough frames get processed (frame counts, so any frame rate works)
     if (presented != null && lastPresented != null) {
       if (firstFrame == null) firstFrame = { t: lastMedia, n: lastPresented };
@@ -278,6 +375,7 @@ function onVideoFrame(v, t, presented) {
   }
   lastMedia = t;
   lastPresented = presented;
+  if (state.mode === "live" && live.moved.value) { publishLive(t); return; } // not the calibrated view: measure nothing
   const now = performance.now();
   if (lastProc != null) fps = fps * 0.9 + (1000 / Math.max(1, now - lastProc)) * 0.1;
   lastProc = now;
@@ -289,11 +387,12 @@ function analyse(t, source) {
   if (!det.ready) return;
   const minArea = state.mode === "sim" ? 40 : 12;
   let blobs = components(mask, det.maskWidth, det.maskHeight, minArea);
-  if (state.mode === "video") {
-    // region of interest: the blob must stand on the road plane (trees, poles and sky do not)
+  if (real()) {
+    // region of interest: the blob must stand on the road plane (trees, poles and sky do not),
+    // and on the calibrated roadway where the camera says which lanes those are
     blobs = blobs.filter((b) => {
-      const [, z] = applyHomography(cal.H, ((b.x0 + b.x1 + 1) / 2) * det.scale, (b.y1 + 1) * det.scale);
-      return z > -30 && z < 150;
+      const [X, z] = applyHomography(cal.H, ((b.x0 + b.x1 + 1) / 2) * det.scale, (b.y1 + 1) * det.scale);
+      return z > -30 && z < 150 && (!cal.roi || (X >= cal.roi.x[0] && X <= cal.roi.x[1]));
     });
   }
   const { tracks, ended } = tracker.update(blobs, t);
@@ -325,7 +424,8 @@ function analyse(t, source) {
   }
   for (const e of events) {
     const r = recordOf(e.id);
-    if (e.type === "speed") {
+    if (e.type === "pass") r.passed = true;
+    else if (e.type === "speed") {
       r.speed = e.speed;
       if (e.speed > state.limitMph * MPH) addViolation(r, "speeding", e.speed);
     } else if (e.type === "lane") {
@@ -392,6 +492,10 @@ function drawOverlay() {
   x.font = `600 ${Math.round(15 * Math.max(0.8, k))}px 'JetBrains Mono', monospace`;
   x.textBaseline = "alphabetic";
   if (state.mode === "sim") drawZoneSim(x); else drawZoneVideo(x, Math.max(0.8, k));
+  if (state.mode === "live" && live.moved.value) {
+    label(x, tr(live.moved.reason === "size" ? "camSize" : "camMoved"), 16, 40 * k + 10, "rgba(255,77,106,.9)", "#fff");
+    return;
+  }
   x.lineWidth = 2 * Math.max(0.75, k);
   if (!det.ready) {
     label(x, tr("learning"), 16, 40 * k + 10, "rgba(5,6,10,.7)", "#7cf9ff");
@@ -415,7 +519,7 @@ function drawOverlay() {
     const text = [`#${t.id}`, speed != null ? fmtSpeed(speed) : null, r.plate].filter(Boolean).join("  ");
     label(x, text, b.x0 - 1, b.y0 - 4, bad ? "rgba(255,77,106,.9)" : "rgba(5,6,10,.75)", bad ? "#fff" : col);
   }
-  label(x, `${fps.toFixed(0)} fps` + (state.mode === "video" && video && video.playbackRate < 0.99 ? `  ·  ${video.playbackRate.toFixed(2)}×` : ""), 12, oh - 14, "rgba(5,6,10,.6)", "#7cf9ff");
+  label(x, `${fps.toFixed(0)} fps` + (real() && video && video.playbackRate < 0.99 ? `  ·  ${video.playbackRate.toFixed(2)}×` : ""), 12, oh - 14, "rgba(5,6,10,.6)", "#7cf9ff");
 }
 
 /* ---------------- calibration handles (real footage) ---------------- */
@@ -425,7 +529,7 @@ const toCanvas = (e) => {
   return [((e.clientX - r.left) / r.width) * overlay.width, ((e.clientY - r.top) / r.height) * overlay.height];
 };
 overlay.addEventListener("pointerdown", (e) => {
-  if (state.mode !== "video") return;
+  if (!real()) return;
   const [px, py] = toCanvas(e), reach = (16 * overlay.width) / overlay.getBoundingClientRect().width;
   drag = cal.points.findIndex((p) => Math.hypot(p[0] - px, p[1] - py) < reach);
   if (drag >= 0) { overlay.setPointerCapture(e.pointerId); e.preventDefault(); }
@@ -444,7 +548,7 @@ overlay.addEventListener("pointerup", () => {
 /* ---------------- stats & log ---------------- */
 const pct = (a, b) => (b ? `${Math.round((100 * a) / b)}%` : "–");
 function updateStats(t) {
-  if (state.mode === "video") return updateVideoStats(t);
+  if (real()) return updateVideoStats(t);
   let measured = 0, speedErr = 0, plates = 0, platesOk = 0, crossTruth = 0, crossCaught = 0, viol = 0;
   for (const r of records.values()) {
     const truth = r.truth || truthOf(r);
@@ -482,8 +586,11 @@ function updateVideoStats(t) {
   const mean = speeds.length ? speeds.reduce((a, b) => a + b, 0) / speeds.length : null;
   const viol = measured.filter((r) => r.violations.length).length;
   if (stalePass && !measured.length && stats && stats.measured) return; // still showing the last pass
-  stats = { measured: measured.length, meanSpeed: mean, medianSpeed: speeds.length ? speeds[speeds.length >> 1] : null, towards, away, violations: viol };
-  window.__traffic = {
+  // tracks: vehicles followed through the measurement zone, with or without an accepted speed (volume)
+  const tracks = [...records.values()].filter((r) => r.passed).length;
+  stats = { tracks, measured: measured.length, meanSpeed: mean, medianSpeed: speeds.length ? speeds[speeds.length >> 1] : null, towards, away, violations: viol };
+  if (state.mode === "live") publishLive(t, measured);
+  else window.__traffic = {
     mode: "video", stats, time: t,
     vehicles: () => measured.map((r) => ({ id: r.id, speed: r.speed, dir: r.dir })),
   };
@@ -491,6 +598,15 @@ function updateVideoStats(t) {
   $("#s-mean").textContent = mean == null ? "–" : fmtSpeed(mean);
   $("#s-dir").textContent = `${towards} / ${away}`;
   $("#s-viol").textContent = viol;
+}
+
+/** window.__traffic for a live camera: read by the collector, which keeps only these numbers. */
+function publishLive(t, measured = [...records.values()].filter((r) => r.speed != null)) {
+  window.__traffic = {
+    mode: "live", cam: cam.id, time: t, mediaSeconds: live.seconds, streamOk: live.ok, moved: { ...live.moved },
+    stats: stats || { tracks: 0, measured: 0, meanSpeed: null, medianSpeed: null, towards: 0, away: 0, violations: 0 },
+    vehicles: () => measured.map((r) => ({ id: r.id, speed: r.speed, dir: r.dir })),
+  };
 }
 
 function renderLog() {
@@ -545,7 +661,7 @@ document.querySelectorAll("#views button").forEach((b) => b.addEventListener("cl
 document.querySelectorAll("#sources button").forEach((b) => b.addEventListener("click", () => {
   if (b.dataset.src === "file") return $("#file").click();
   if (b.dataset.src !== state.mode || b.dataset.src === "video") {
-    if (b.dataset.src === "video") { cal.points = CLIP.points.map((p) => [...p]); cal.cycles = CLIP.cycles; $("#cycles").value = cal.cycles; calibrate(); applyLang(); }
+    if (b.dataset.src === "video") { useCalibration(CLIP); applyLang(); }
     setMode(b.dataset.src);
   }
 }));
@@ -558,14 +674,35 @@ $("#file").addEventListener("change", (e) => {
   document.querySelectorAll("#sources button").forEach((b) => b.classList.toggle("on", b.dataset.src === "file"));
 });
 $("#cycles").addEventListener("change", (e) => { cal.cycles = Number(e.target.value); calibrate(); resetAnalysis(); applyLang(); });
-$("#calib-reset").addEventListener("click", () => { cal.points = CLIP.points.map((p) => [...p]); cal.cycles = CLIP.cycles; $("#cycles").value = cal.cycles; calibrate(); resetAnalysis(); applyLang(); });
+$("#calib-reset").addEventListener("click", () => { useCalibration(calBase); resetAnalysis(); applyLang(); });
+$("#cam").addEventListener("change", (e) => {
+  const u = new URL(location.href);
+  u.searchParams.set("cam", e.target.value);
+  history.replaceState(null, "", u);
+  params.set("cam", e.target.value);
+  startLive(e.target.value);
+});
+if (params.has("dev")) {
+  // calibration helper: copy the current points as a cameras.json entry
+  const b = document.createElement("button");
+  b.textContent = "Export camera";
+  b.style.gridColumn = "1/-1";
+  b.addEventListener("click", () => {
+    const entry = { id: cam?.id, size: video ? [video.videoWidth, video.videoHeight] : null, points: cal.points.map((p) => p.map((v) => Math.round(v * 10) / 10)), cycles: cal.cycles, dashCycleM: cal.cycleM, laneM: cal.laneM };
+    const text = JSON.stringify(entry);
+    console.log(text);
+    navigator.clipboard?.writeText(text).catch(() => {});
+  });
+  $("#calib-reset").parentElement.append(b);
+}
 $("#pause").addEventListener("click", () => {
   state.paused = !state.paused;
   $("#pause").textContent = tr(state.paused ? "resume" : "pause");
-  if (video && state.mode === "video") state.paused ? video.pause() : video.play().catch(() => {});
+  if (video && real()) state.paused ? video.pause() : video.play().catch(() => {});
 });
 $("#reset").addEventListener("click", () => {
   if (state.mode === "sim") { state.seed = (Math.random() * 1e9) | 0; newScene(); }
+  else if (state.mode === "live") startLive(cam?.id);
   else { video.currentTime = 0; lastMedia = null; resetAnalysis(); }
 });
 $("#show-overlay").addEventListener("change", (e) => (state.overlay = e.target.checked));

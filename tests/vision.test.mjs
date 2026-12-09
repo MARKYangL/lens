@@ -126,6 +126,20 @@ test("analyzer with a homography measures oncoming traffic too", () => {
   assert.equal(ev.filter((e) => e.type === "lane").length, 0); // no line configured
 });
 
+test("analyzer reports one pass per vehicle through the zone, measured or not", () => {
+  const a = createAnalyzer({ groundZ, groundX, zone: ZONE, frameH: CAMERA.H, scale: 2, maxResidual: 1.0 });
+  const ev = [];
+  drive({ v: 30, x0: LANES[1] }).forEach((f, i) => ev.push(...a.update([{ id: 1, missed: 0, box: f.box }], i / 30)));
+  // a jittery track whose speed fit is rejected still counts as traffic
+  const b = createAnalyzer({ groundZ, groundX, zone: ZONE, frameH: CAMERA.H, scale: 2, maxResidual: 0.0001 });
+  const ev2 = [];
+  drive({ v: 30, x0: LANES[1] }).forEach((f, i) => ev2.push(...b.update([{ id: 7, missed: 0, box: { ...f.box, y1: f.box.y1 + (i % 2) } }], i / 30)));
+  assert.equal(ev.filter((e) => e.type === "pass").length, 1);
+  assert.equal(ev.filter((e) => e.type === "speed").length, 1);
+  assert.deepEqual(ev2.filter((e) => e.type === "pass").map((e) => e.id), [7]);
+  assert.equal(ev2.filter((e) => e.type === "speed").length, 0);
+});
+
 test("otsu splits a bimodal histogram between the modes", () => {
   const v = [...Array(500).fill(40), ...Array(300).fill(210)];
   const t = otsu(v);

@@ -3,6 +3,7 @@
 //   2. the GPU blur + Sobel output matches the CPU reference
 //   3. the traffic camera reads plates and measures speeds against the simulator's ground truth
 //   4. on real footage it measures plausible freeway speeds
+//   5. the live source reads a registry camera, and refuses to measure a feed that does not match it
 // Usage: serve the folder (npm run serve), then  BASE=http://localhost:8000 npm run e2e
 import { createRequire } from "node:module";
 const { chromium } = createRequire(import.meta.url)("playwright");
@@ -77,6 +78,27 @@ console.log(`     real footage: ${v.measured} vehicles, median ${mph.toFixed(1)}
 check(errors.length === 0, "real footage runs without errors" + (errors.length ? ": " + errors.join(" | ") : ""));
 check(mph > 45 && mph < 80, `median freeway speed is plausible (${mph.toFixed(1)} mph)`);
 if (SHOTS) await page.screenshot({ path: `${SHOTS}/traffic-video.png` });
+
+// live source: a registry camera fed from a local file (as the collector does), calibration from cameras.json
+errors.length = 0;
+await page.goto(`${BASE}/traffic.html?src=live&cam=test-i495&video=media/i495.webm&lang=en`);
+await page.waitForFunction(() => window.__traffic && window.__traffic.mode === "live" && window.__traffic.stats.measured >= 6, null, { timeout: 300000, polling: 1000 });
+const lv = await page.evaluate(() => ({ ...window.__traffic, speeds: window.__traffic.vehicles().map((v) => v.speed) }));
+const lmph = lv.stats.medianSpeed / 0.44704;
+console.log(`     live (test camera): ${lv.stats.measured} measured of ${lv.stats.tracks} tracks, median ${lmph.toFixed(1)} mph, ${lv.mediaSeconds.toFixed(1)} s analysed, match ${lv.moved.score?.toFixed(2)}`);
+check(errors.length === 0, "live source runs without errors" + (errors.length ? ": " + errors.join(" | ") : ""));
+check(lv.moved.value === false && lv.streamOk === true, "live source: camera not moved, stream ok");
+check(lmph > 45 && lmph < 80, `live median speed is plausible (${lmph.toFixed(1)} mph)`);
+check(lv.stats.tracks >= lv.stats.measured && lv.mediaSeconds > 5, "live source counts tracks and analysed seconds");
+if (SHOTS) await page.screenshot({ path: `${SHOTS}/traffic-live.png` });
+
+// a camera whose calibrated size does not match the feed must refuse to measure
+errors.length = 0;
+await page.goto(`${BASE}/traffic.html?src=live&cam=d7-301&video=media/i495.webm&lang=en`);
+await page.waitForFunction(() => window.__traffic && window.__traffic.mode === "live" && window.__traffic.moved.value, null, { timeout: 60000, polling: 500 });
+await page.waitForTimeout(10000);
+const mv = await page.evaluate(() => window.__traffic);
+check(mv.moved.reason === "size" && mv.moved.ever && mv.stats.measured === 0 && mv.mediaSeconds === 0, `size mismatch counts as moved and measures nothing (${mv.moved.reason}, ${mv.stats.measured})`);
 
 await browser.close();
 process.exit(failed ? 1 : 0);

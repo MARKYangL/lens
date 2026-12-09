@@ -184,6 +184,7 @@ export function createAnalyzer({ groundZ, groundX, toRoad, zone, doubleLineX = n
         const zs = s.zoneSamples.map((p) => p.z);
         const span = Math.max(...zs) - Math.min(...zs);
         if (span >= 0.6 * (zone.end - zone.start)) {
+          events.push({ type: "pass", id: tr.id, t }); // one vehicle through the zone: traffic volume
           s.residual = fitResidual(s.zoneSamples);
           if (s.residual <= maxResidual) {
             s.measured = Math.abs(fitSpeed(s.zoneSamples));

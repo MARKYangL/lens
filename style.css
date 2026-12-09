@@ -162,7 +162,10 @@ select option { background: var(--panel); }
   .brand { font-size: 19px; }
   .nav a { padding: 4px 7px; font-size: 12px; }
 }
-.mode-sim .video-only, .mode-video .sim-only { display: none !important; }
+.mode-sim .video-only, .mode-video .sim-only, body:not(.mode-live) .live-only, .mode-live .clip-only { display: none !important; }
+#sources { grid-template-columns: repeat(2, 1fr); }
+#cam { width: 100%; }
+#cam-name { margin: 8px 0 0; }
 .mode-video #overlay { pointer-events: auto; touch-action: none; }
 .privacy a { color: var(--c1); }
 .traffic .cols { grid-template-columns: repeat(2, minmax(0, 1fr)); }

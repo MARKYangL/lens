@@ -12,7 +12,7 @@
 - **CPU vs GPU benchmark** on the current frame, with an automatic check that both produce the same pixels.
 - **Live histogram and HUD:** FPS, GPU time (where the browser exposes timer queries), resolution and pass count.
 - **Shareable pipelines.** The whole filter stack lives in the URL, e.g. [`#sobel(strength=2.2,color=1)|thermal`](https://markyangl.github.io/lens/#sobel(strength=2.2,color=1)|thermal).
-- **Zero dependencies and no build step.** Plain ES modules, about 3,000 lines of JavaScript.
+- **Zero dependencies and no build step.** Plain ES modules, about 3,300 lines of JavaScript. (The live-camera page lazy-loads a vendored copy of hls.js, only in browsers without native HLS.)
 - **Private by design.** Frames never leave the device.
 
 ## Filters
@@ -66,7 +66,19 @@ The bundled clip is 30 s of I-495 near Bethesda, Maryland, filmed from the Bradl
 
 There is no ground truth for real traffic, so these speeds are estimates. In one pass of the clip, 46 vehicles were measured in both directions with a median of 65 mph. That is plausible: the posted limit is 55 mph and traffic flows above it. The e2e test checks that the median falls between 45 and 80 mph. Cars in adjacent lanes sometimes merge into one box; the residual test keeps those out of the measurements, but it is a real limit of background subtraction. A trained detector would be the next step. The plate reader is never run on real vehicles.
 
-Video frames are processed as they are decoded. If the GPU cannot keep up, the playback rate drops instead of frames being skipped, and time stamps come from the media clock, so speeds stay correct.
+Video frames are processed as they are decoded. If the GPU cannot keep up with about 15 frames a second of video, the playback rate drops instead of frames being skipped (counted with `requestVideoFrameCallback`'s presented frames, so 15, 25 and 50 fps cameras all work). Time stamps come from the media clock, so speeds stay correct at any rate.
+
+### Live cameras
+
+The **Live camera** source analyses public Caltrans freeway cameras ([CWWP2](https://cwwp2.dot.ca.gov), [conditions of use](https://dot.ca.gov/conditions-of-use)) while they play. Nothing is recorded or stored, and plates are never read.
+
+- **Registry.** [`cameras.json`](cameras.json) lists each camera: stream, frame size, calibration, posted limit and a reference thumbnail.
+- **California markings.** California freeways use 12 ft dashes every 48 ft (14.63 m), not the federal 10 ft every 40 ft ([CA MUTCD 2026](https://dot.ca.gov/programs/safety-programs/camutcd), Figure 3A-102(CA), Detail 12). Using the federal spacing would read every speed 17% low. Each camera therefore carries its own dash cycle and lane width.
+- **Calibration from every dash.** A homography is fitted to every dash end on two adjacent lane lines, not to four points. On I-105 that is 12 points with 0.9 px mean reprojection error, and the dashes land within 0.1 m of their nominal stations. The along-lane offset between the two lines is a free shear, which does not change distances along a lane, so it is fixed at zero.
+- **Moved camera check.** These are pan-tilt-zoom cameras that operators turn. Every 30 s the live view's edges are compared with the reference thumbnail (a normalised correlation of row- and column-centred Sobel magnitudes, so lighting changes do not matter). A later frame scores 0.89, while a 5% pan scores 0.36 and a 1.15× zoom 0.28. Below 0.6, or if the feed's size changes, measuring stops until the view is back.
+- **Volume and speed.** Volume counts every vehicle tracked through the zone. Speeds count only tracks that pass the line-fit test.
+
+[traffic-watch](https://github.com/MARKYangL/traffic-watch) runs this page on a schedule and publishes the hourly results.
 
 ### Accuracy
 
@@ -77,8 +89,11 @@ Typical results on fixed seeds in headless Chromium: 100% of plates read correct
 | `src/traffic/scene.js` | Highway simulation, camera model, procedural rendering, ground truth |
 | `src/traffic/detector.js` | GPU background subtraction, shadow suppression, shake tolerance, morphology |
 | `src/traffic/vision.js` | Components, tracker, homography, speed and lane analysis, plate reader (pure functions, unit-tested in Node) |
-| `src/traffic/traffic.js` | Page: simulation and video sources, calibration handles, overlay, violation log, scoring |
+| `src/traffic/live.js` | Camera registry validation, the moved-camera scene signature, playback pacing (pure functions, unit-tested) |
+| `src/traffic/traffic.js` | Page: simulation, video and live sources, calibration handles, overlay, violation log, scoring |
+| `cameras.json`, `media/cams/` | Live camera registry and reference thumbnails |
 | `media/` | The real-footage clip (WebM and MP4), its median background, [credits](media/CREDITS.md) |
+| `src/vendor/` | hls.js (Apache 2.0), loaded only for live cameras where the browser has no native HLS |
 
 ## Architecture
 
@@ -122,7 +137,7 @@ npm run serve                                  # then, in another terminal:
 BASE=http://localhost:8000 npm run e2e         # browser test (needs Playwright)
 ```
 
-The e2e test loads every filter, checks that it renders without errors, runs the CPU/GPU comparison, exercises the image upload and runs the traffic camera on a fixed seed. The unit tests cover the CPU reference, the URL codec and the traffic pipeline (tracking, calibration, lane logic and plate reading on synthetic vehicles).
+The e2e test loads every filter, checks that it renders without errors, runs the CPU/GPU comparison, exercises the image upload, runs the traffic camera on a fixed seed and on the bundled clip, and runs the live source on a registry camera fed from a local file, including a feed whose size does not match its calibration. The unit tests cover the CPU reference, the URL codec and the traffic pipeline (tracking, calibration, lane logic and plate reading on synthetic vehicles).
 
 ## Run locally
 
@@ -154,6 +169,7 @@ Lens 是一个在浏览器里运行的实时 GPU 图像处理工具。输入可�
 - 车牌识别：边缘密度定位、Otsu 二值化、字符分割、模板匹配，再用车牌格式约束排除形近字。
 - 结果与模拟器的真实值对比：车牌识别正确率 100%，测速平均误差 1% 以内。
 - 真实录像：一段在天桥上拍摄的 I-495 高速公路视频（CC BY 4.0）。先离线防抖，再用车道虚线（美国标准：车道宽 12 英尺，虚线周期 40 英尺）做四点单应标定；GPU 端加了阴影剔除和抗抖动的背景比较，测速时用直线拟合残差过滤合并或断开的目标框。也可以上传自己的视频，拖动标定点。
+- 实时摄像头：接入加州交通局（Caltrans）公开的高速公路直播，边播放边分析，不录像、不存储、不识别车牌。加州高速公路的虚线是每 48 英尺一段 12 英尺长的线，和联邦标准的 40 英尺不同，所以每个摄像头单独记录虚线周期。标定时用两条车道线上的全部虚线端点拟合单应矩阵。这些摄像头可以被远程转动，页面每 30 秒把画面边缘和参考缩略图做一次相关比对，摄像头转动或分辨率变化时立即暂停测量。每小时的统计结果由 traffic-watch 采集和发布。
 
 ## License
 
