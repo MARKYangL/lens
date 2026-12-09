@@ -18,6 +18,22 @@ const CHECKS = {
   reference: (v) => typeof v === "string" && v.length > 0,
 };
 
+// an extra road in view (e.g. a second carriageway), calibrated like the camera's main road
+const ROAD_CHECKS = {
+  name: (v) => typeof v === "string" && v.length > 0,
+  points: CHECKS.points,
+  cycles: CHECKS.cycles,
+  dashCycleM: CHECKS.dashCycleM,
+  laneM: CHECKS.laneM,
+  roi: (v) => v && Array.isArray(v.x) && v.x.length === 2 && v.x.every(Number.isFinite) && v.x[0] < v.x[1],
+};
+
+/** A one-way roadway's traffic, relative to the camera. */
+const FLOWS = ["away", "towards"];
+
+/** True when a vehicle's direction (+1 away from the camera, -1 towards it) is against a one-way `flow`. */
+export const wrongWay = (flow, dir) => (flow === "away" && dir < 0) || (flow === "towards" && dir > 0);
+
 /** Size of a camera's reference thumbnail: 160 px wide, the camera's aspect. Stored as raw 8-bit gray. */
 export const refSize = (cam) => [160, Math.round((160 * cam.size[1]) / cam.size[0])];
 
@@ -29,6 +45,14 @@ export function parseCameras(json) {
     for (const [field, ok] of Object.entries(CHECKS)) {
       if (!ok(c[field])) throw new Error(`camera ${c.id}: ${field}`);
     }
+    if (c.flow !== undefined && !FLOWS.includes(c.flow)) throw new Error(`camera ${c.id}: flow`);
+    if (c.roads === undefined) continue;
+    if (!Array.isArray(c.roads)) throw new Error(`camera ${c.id}: roads`);
+    c.roads.forEach((r, i) => {
+      for (const [field, ok] of Object.entries(ROAD_CHECKS)) {
+        if (!ok(r[field])) throw new Error(`camera ${c.id}: roads[${i}].${field}`);
+      }
+    });
   }
   return cams;
 }

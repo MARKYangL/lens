@@ -71,6 +71,45 @@ export function roadBlobs(blobs, toRoad, scale, { minWidth = 0, maxWidth, maxAsp
 }
 
 /**
+ * Splits blobs taller than `maxAspect` times their width: vehicles one behind the other, joined
+ * by a bumper-to-bumper overlap or a streak of reflected light. The cut goes through the row of
+ * the blob's middle half with the fewest foreground pixels, and each part is trimmed of the thin
+ * rows (the joining streak) at its ends. Parts are split again while still too tall.
+ * @param mask  the binary mask the blobs came from, `w` pixels wide
+ */
+export function splitTall(blobs, mask, w, maxAspect, depth = 3) {
+  const out = [];
+  for (const b of blobs) {
+    const bw = b.x1 - b.x0 + 1, bh = b.y1 - b.y0 + 1;
+    if (depth <= 0 || bh <= maxAspect * bw || bh < 6) { out.push(b); continue; }
+    const rows = [];
+    for (let y = b.y0; y <= b.y1; y++) {
+      let n = 0;
+      for (let x = b.x0; x <= b.x1; x++) n += mask[y * w + x] ? 1 : 0;
+      rows.push(n);
+    }
+    const lo = Math.floor(bh / 4), hi = bh - 1 - Math.floor(bh / 4);
+    let cut = lo;
+    for (let i = lo; i <= hi; i++) if (rows[i] < rows[cut]) cut = i;
+    const thin = Math.max(rows[cut], 0.25 * Math.max(...rows));
+    const part = (from, to) => {
+      while (from <= to && rows[from] <= thin) from++;
+      while (to >= from && rows[to] <= thin) to--;
+      if (from > to) return null;
+      let x0 = b.x1, x1 = b.x0, area = 0;
+      for (let i = from; i <= to; i++) for (let x = b.x0; x <= b.x1; x++) {
+        if (!mask[(b.y0 + i) * w + x]) continue;
+        area++; if (x < x0) x0 = x; if (x > x1) x1 = x;
+      }
+      return { x0, y0: b.y0 + from, x1, y1: b.y0 + to, area };
+    };
+    const parts = [part(0, cut - 1), part(cut + 1, bh - 1)].filter(Boolean);
+    out.push(...(parts.length ? splitTall(parts, mask, w, maxAspect, depth - 1) : [b]));
+  }
+  return out;
+}
+
+/**
  * True for a track that has stayed in place (within 1 m) for its last 10 or more samples and
  * never moved since it appeared: a patch of light or a leftover in the background, not traffic.
  * A vehicle that drove and then stopped is still a vehicle.
@@ -88,9 +127,9 @@ export function stationary(s) {
  * Greedy IoU tracker: each frame, pairs of (track, blob) are matched best-overlap-first.
  * Unmatched blobs start tracks; tracks unseen for `maxMissed` frames end.
  */
-export function createTracker({ minIou = 0.15, maxMissed = 6 } = {}) {
+export function createTracker({ minIou = 0.15, maxMissed = 6, firstId = 1 } = {}) {
   const tracks = [];
-  let nextId = 1;
+  let nextId = firstId;
   return {
     tracks,
     update(blobs, t) {

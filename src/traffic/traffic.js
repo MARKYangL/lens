@@ -6,9 +6,9 @@
  */
 import { createHighway, CAMERA, project, groundZ, groundX, ZONE, DOUBLE_LINE_X, LANE_W, MPH, PLATE_FONT } from "./scene.js";
 import { createDetector } from "./detector.js";
-import { components, createTracker, createAnalyzer, iou, readPlate, normalizeGlyph, homography, applyHomography, fitResidual, roadBlobs, stationary, DIGITS, LETTERS } from "./vision.js";
+import { components, createTracker, createAnalyzer, iou, readPlate, normalizeGlyph, homography, applyHomography, fitResidual, roadBlobs, stationary, splitTall, DIGITS, LETTERS } from "./vision.js";
 import { T_STRINGS } from "./strings.js";
-import { nextRate, parseCameras, viewCheck, isNight, refSize } from "./live.js";
+import { nextRate, parseCameras, viewCheck, isNight, wrongWay, refSize } from "./live.js";
 import { detectLang } from "../i18n.js";
 
 const $ = (s) => document.querySelector(s);
@@ -45,6 +45,8 @@ const CLIP = {
 const MAX_VEHICLE_LANES = 1.25;
 /** A blob taller than this many times its width is a column of vehicles in one lane. */
 const MAX_VEHICLE_ASPECT = 1.6;
+/** At night a box is the lit outline of a car (about 0.8 times as tall as wide); two in a row reach 1.4. */
+const NIGHT_VEHICLE_ASPECT = 1.25;
 /** Narrower than this at its base (a motorbike is about 0.8 m) is a lit lane marking or a fragment. */
 const MIN_VEHICLE_M = 0.7;
 /** Vehicles are boxed up to this far along the road (metres); beyond it they are a few pixels. */
@@ -65,6 +67,20 @@ function calibrate() {
   cal.zone = { start: 0, end: L };
 }
 useCalibration(CLIP);
+
+/**
+ * Other roads in a live camera's view (cameras.json "roads"), each calibrated like the main one.
+ * Their vehicles are boxed and timed on screen, but only the main road feeds the statistics the
+ * collector reads, so a camera's numbers keep meaning one carriageway.
+ */
+let extras = [];
+function useExtraRoads(defs = []) {
+  extras = defs.map((d, i) => {
+    const L = d.cycles * d.dashCycleM;
+    const road = [[0, 0], [d.laneM, 0], [d.laneM, L], [0, L]];
+    return { name: d.name, laneM: d.laneM, roi: d.roi, H: homography(d.points, road), zone: { start: 0, end: L }, firstId: 1000 * (i + 1) + 1 };
+  });
+}
 
 /* ---------------- live cameras ---------------- */
 // Caltrans feeds from cameras.json. ?video= replaces the stream with a recorded file (the collector,
@@ -151,6 +167,11 @@ function resetAnalysis(keepLog = false) {
     ? createAnalyzer({ groundZ, groundX, zone: ZONE, doubleLineX: DOUBLE_LINE_X, frameH: CAMERA.H, scale: det.scale })
     : createAnalyzer({ toRoad: (x, y) => applyHomography(cal.H, x, y), zone: cal.zone, frameH: Hh(), frameW: W(), scale: det.scale });
   records = new Map(); // track id → everything we know about the vehicle
+  for (const e of extras) {
+    e.tracker = createTracker({ firstId: e.firstId });
+    e.analyzer = createAnalyzer({ toRoad: (x, y) => applyHomography(e.H, x, y), zone: e.zone, frameH: Hh(), frameW: W(), scale: det.scale });
+    e.records = new Map();
+  }
   if (!keepLog) { log = []; renderLog(); }
 }
 
@@ -181,7 +202,7 @@ function dbg(msg) {
   }
   el.textContent += `${(performance.now() / 1000).toFixed(1)}s ${msg}\n`;
 }
-const BUILD = "2026-12-09e"; // shown in ?debug=1, to tell a cached script from the current one
+const BUILD = "2026-12-09g"; // shown in ?debug=1, to tell a cached script from the current one
 if (debugOn) queueMicrotask(() => dbg("build " + BUILD));
 const hostBox = document.createElement("div"); // keeps the video in the document: iOS will not decode a detached one
 hostBox.style.cssText = "position:fixed;width:1px;height:1px;opacity:0;pointer-events:none;overflow:hidden;left:0;top:0";
@@ -282,6 +303,7 @@ async function startLive(id) {
   const sel = $("#cam");
   sel.replaceChildren(...list.filter((c) => c.stream || c.id === pick.id).map((c) => new Option(c.name, c.id, false, c.id === pick.id)));
   useCalibration(cam);
+  useExtraRoads(cam.roads);
   state.limitMph = cam.postedMph + 10; // speeding: more than 10 mph over the posted limit
   $("#limit").value = Math.min(85, Math.max(50, state.limitMph));
   live.seconds = 0; live.ok = false; live.nextCheck = 0;
@@ -446,16 +468,18 @@ function analyse(t, source) {
   const minArea = state.mode === "sim" ? 40 : 12;
   let blobs = components(mask, det.maskWidth, det.maskHeight, minArea);
   if (real()) {
-    // only blobs that can be one vehicle on the calibrated roadway
-    // (trees, poles, sky and other roads are not; merged cars and headlight glare are too wide)
-    const toRoad = (cx, cy) => applyHomography(cal.H, cx, cy);
-    blobs = roadBlobs(blobs, toRoad, det.scale, {
-      minWidth: MIN_VEHICLE_M,
-      maxWidth: MAX_VEHICLE_LANES * cal.laneM,
-      maxAspect: MAX_VEHICLE_ASPECT,
-      z: [-30, FAR_M], // the whole stretch of road the camera sees, not just the speed zone
-      x: cal.roi && cal.roi.x ? cal.roi.x : [-Infinity, Infinity],
-    });
+    // only blobs that can be one vehicle on a calibrated roadway (trees, poles, sky and roads not
+    // calibrated are not; merged cars and headlight glare are too wide). The main road chooses first.
+    // a column of vehicles one behind the other is cut apart first, then each part is judged
+    let rest = splitTall(blobs, mask, det.maskWidth, det.options.night ? NIGHT_VEHICLE_ASPECT : MAX_VEHICLE_ASPECT);
+    blobs = vehicleBlobs(rest, cal);
+    rest = rest.filter((b) => !blobs.includes(b));
+    for (const e of extras) {
+      if (!e.tracker) continue; // set up by the next resetAnalysis
+      const mine = vehicleBlobs(rest, e);
+      rest = rest.filter((b) => !mine.includes(b));
+      analyseExtra(e, mine, t);
+    }
   }
   const { tracks, ended } = tracker.update(blobs, t);
   const events = analyzer.update(tracks, t);
@@ -481,13 +505,17 @@ function analyse(t, source) {
         const pad = 4;
         r.carImg = cropCanvas(source, { x0: Math.max(0, cam.x0 - pad), y0: Math.max(0, cam.y0 - pad), x1: Math.min(W() - 1, cam.x1 + pad), y1: Math.min(Hh() - 1, cam.y1 + pad) }, 112);
       }
-      if (s.samples.length >= 2) r.dir = Math.sign(s.samples.at(-1).z - s.samples[0].z);
+      // direction of travel, fixed once the speed is measured (a track that later jumps to
+      // another object must not flip a counted vehicle)
+      if (s.samples.length >= 2 && r.speed == null) r.dir = Math.sign(s.samples.at(-1).z - s.samples[0].z);
     }
   }
   for (const e of events) {
     const r = recordOf(e.id);
     if (e.type === "pass") r.passed = true;
     else if (e.type === "speed") {
+      // a one-way roadway: a vehicle "driving the other way" is a glare or a mis-joined track
+      if (state.mode === "live" && wrongWay(cam.flow, r.dir)) { r.passed = false; continue; }
       r.speed = e.speed;
       if (e.speed > state.limitMph * MPH) addViolation(r, "speeding", e.speed);
     } else if (e.type === "lane") {
@@ -501,6 +529,29 @@ function analyse(t, source) {
     analyzer.forget(tr.id);
   }
   updateStats(t);
+}
+
+/** The blobs that can be one vehicle on a calibrated road ({ H, laneM, roi }). */
+function vehicleBlobs(blobs, road) {
+  return roadBlobs(blobs, (cx, cy) => applyHomography(road.H, cx, cy), det.scale, {
+    minWidth: MIN_VEHICLE_M,
+    maxWidth: MAX_VEHICLE_LANES * road.laneM,
+    maxAspect: det.options.night ? NIGHT_VEHICLE_ASPECT : MAX_VEHICLE_ASPECT,
+    z: [-30, FAR_M], // the whole stretch of road the camera sees, not just the speed zone
+    x: road.roi && road.roi.x ? road.roi.x : [-Infinity, Infinity],
+  });
+}
+
+/** Tracks and times vehicles on another road in view: on screen only, not in the statistics. */
+function analyseExtra(e, blobs, t) {
+  const { tracks, ended } = e.tracker.update(blobs, t);
+  for (const ev of e.analyzer.update(tracks, t)) {
+    if (ev.type !== "speed") continue;
+    let r = e.records.get(ev.id);
+    if (!r) e.records.set(ev.id, (r = { speed: null }));
+    r.speed = ev.speed;
+  }
+  for (const tr of ended) { e.analyzer.forget(tr.id); e.records.delete(tr.id); }
 }
 
 /* ---------------- overlay ---------------- */
@@ -570,9 +621,10 @@ function drawOverlay() {
     return;
   }
   const limit = state.limitMph * MPH;
-  for (const t of tracker.tracks) {
+  const roads = [{ tracker, analyzer, records, zone: state.mode === "sim" ? ZONE : cal.zone }, ...(real() ? extras.filter((e) => e.tracker).map((e) => ({ ...e, extra: true })) : [])];
+  for (const { tracker, analyzer, records, zone, extra } of roads) for (const t of tracker.tracks) {
     if (t.missed || t.age < 3) continue;
-    const s = analyzer.get(t.id), r = records.get(t.id);
+    const s = analyzer.get(t.id), r = records.get(t.id) || (extra ? { violations: [], speed: null } : null); // another road keeps only speeds
     if (!s || !r || stationary(s)) continue; // a patch of light or a leftover, not a vehicle
     const b = toCam(t.box);
     const bad = r.violations.length > 0 || (state.mode === "sim" && s.speed != null && s.speed > limit);
@@ -581,7 +633,6 @@ function drawOverlay() {
     x.strokeRect(b.x0, b.y0, b.x1 - b.x0, b.y1 - b.y0);
     if (b.y1 - b.y0 < 22 * k && !r.violations.length) continue; // too small to label legibly
     // live speed only while the recent track is clean (merged or split boxes jump around)
-    const zone = state.mode === "sim" ? ZONE : cal.zone;
     const nearZone = s.z != null && s.z > zone.start - 10 && s.z < zone.end + 15;
     const speed = r.speed ?? (nearZone && s.samples.length >= 8 && fitResidual(s.samples) < 0.5 ? s.speed : null);
     const text = [`#${t.id}`, speed != null ? fmtSpeed(speed) : null, r.plate].filter(Boolean).join("  ");
@@ -732,7 +783,7 @@ document.querySelectorAll("#views button").forEach((b) => b.addEventListener("cl
 document.querySelectorAll("#sources button").forEach((b) => b.addEventListener("click", () => {
   if (b.dataset.src === "file") return $("#file").click();
   if (b.dataset.src !== state.mode || b.dataset.src === "video") {
-    if (b.dataset.src === "video") { useCalibration(CLIP); applyLang(); }
+    if (b.dataset.src === "video") { useCalibration(CLIP); useExtraRoads(); applyLang(); }
     setMode(b.dataset.src);
   }
 }));

@@ -3,7 +3,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import {
   components, iou, createTracker, fitSpeed, createAnalyzer, homography, applyHomography,
-  roadBlobs, stationary, otsu, ncc, normalizeGlyph, recognize, readPlate, PLATE_PATTERN,
+  roadBlobs, stationary, splitTall, otsu, ncc, normalizeGlyph, recognize, readPlate, PLATE_PATTERN,
 } from "../src/traffic/vision.js";
 import { project, groundZ, groundX, CAMERA, ZONE, DOUBLE_LINE_X, LANES } from "../src/traffic/scene.js";
 
@@ -275,4 +275,30 @@ test("roadBlobs drops a blob much taller than wide: cars one behind the other me
   const column = { x0: 60, y0: 0, x1: 79, y1: 59, area: 1200 }; // 20 × 60 px: three cars in a row
   const out = roadBlobs([car, column], flatRoad, 1, { maxWidth: 5.5, maxAspect: 1.6, z: [-100, 100], x: [-50, 50] });
   assert.deepEqual(out, [car]);
+});
+
+test("createTracker can number its tracks from a given id, so two roads' tracks never share a number", () => {
+  const tk = createTracker({ firstId: 1001 });
+  const { tracks } = tk.update([{ x0: 0, y0: 0, x1: 9, y1: 9, area: 100 }], 0);
+  assert.equal(tracks[0].id, 1001);
+});
+
+test("splitTall cuts a column of two cars at the thinnest row between them", () => {
+  const w = 30, h = 40, m = new Uint8Array(w * h);
+  const fill = (x0, y0, x1, y1) => { for (let y = y0; y <= y1; y++) for (let x = x0; x <= x1; x++) m[y * w + x] = 1; };
+  fill(5, 2, 16, 15);   // far car
+  fill(10, 16, 11, 19); // a thin streak of light joining them
+  fill(8, 20, 22, 37);  // near car
+  const [blob] = components(m, w, h);
+  const parts = splitTall([blob], m, w, 1.2).sort((a, b) => a.y0 - b.y0);
+  assert.equal(parts.length, 2);
+  assert.deepEqual([parts[0].x0, parts[0].x1, parts[0].y1], [5, 16, 15]);
+  assert.deepEqual([parts[1].x0, parts[1].x1, parts[1].y0, parts[1].y1], [8, 22, 20, 37]);
+});
+
+test("splitTall leaves a blob that is not too tall alone", () => {
+  const w = 20, h = 20, m = new Uint8Array(w * h);
+  for (let y = 2; y < 14; y++) for (let x = 2; x < 16; x++) m[y * w + x] = 1;
+  const blobs = components(m, w, h);
+  assert.deepEqual(splitTall(blobs, m, w, 1.2), blobs);
 });

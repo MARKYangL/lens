@@ -7,6 +7,7 @@
       "name": "I-105 at Sepulveda Blvd",
       "route": "I-105",
       "direction": "West",
+      "flow": "away",
       "district": 7,
       "place": "Los Angeles",
       "stream": "https://wzmedia.dot.ca.gov/D7/CCTV-301.stream/playlist.m3u8",
@@ -17,7 +18,18 @@
       "dashCycleM": 14.6304,
       "laneM": 3.6576,
       "lanes": 5,
-      "roi": { "x": [-4.5, 16] },
+      "roi": { "x": [-4.5, 9.8] },
+      "roads": [
+        {
+          "name": "elevated ramp, left",
+          "note": "dash ends of the lane line between the two right-hand lanes, the yellow edge line and a deck joint, fitted by least squares (0.12 m RMS); checked against the next lane line, within 2 px at 40 to 60 m",
+          "points": [[52.8, 434.6], [155.8, 433.3], [266.1, 369.2], [181.7, 369.4]],
+          "cycles": 3,
+          "dashCycleM": 14.6304,
+          "laneM": 3.6576,
+          "roi": { "x": [-7.8, 4] }
+        }
+      ],
       "postedMph": 65,
       "postedSource": "California freeway maximum (Vehicle Code 22349); the 55 sign in view is the towing limit",
       "reference": "media/cams/d7-301.gray"

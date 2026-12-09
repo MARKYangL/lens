@@ -111,6 +111,8 @@ void main() {
   o = vec4(c, 1.0);
 }`;
 
+const NIGHT_CLOSE = 1, NIGHT_OPEN = 2;
+
 export const DEFAULTS = { threshold: 0.09, fast: 0.05, slow: 0.002, shadows: false, jitter: false, night: false, close: 3 };
 
 export function createDetector(canvas, width, height) {
@@ -156,8 +158,15 @@ export function createDetector(canvas, width, height) {
     G.pass(FOREGROUND, m0, { uFrame: F.tex, uBg: bgA.tex }, { uThreshold: opts.threshold, uShadow: opts.shadows ? 1 : 0, uTolerance: opts.jitter ? 1 : 0, uNight: opts.night ? 1 : 0 });
     G.pass(MORPH, m1, { uTex: m0.tex }, { uRadius: 1, uMode: 0 });
     G.pass(MORPH, m0, { uTex: m1.tex }, { uRadius: 1, uMode: 1 });
-    G.pass(MORPH, m1, { uTex: m0.tex }, { uRadius: opts.close, uMode: 1 });
-    G.pass(MORPH, m0, { uTex: m1.tex }, { uRadius: opts.close, uMode: 0 });
+    // night masks are outlines only (edges); a smaller closing keeps neighbouring cars apart
+    const close = opts.night ? Math.min(opts.close, NIGHT_CLOSE) : opts.close;
+    G.pass(MORPH, m1, { uTex: m0.tex }, { uRadius: close, uMode: 1 });
+    G.pass(MORPH, m0, { uTex: m1.tex }, { uRadius: close, uMode: 0 });
+    if (opts.night) {
+      // and an opening after it cuts the thin streaks of reflected light that still join them
+      G.pass(MORPH, m1, { uTex: m0.tex }, { uRadius: NIGHT_OPEN, uMode: 0 });
+      G.pass(MORPH, m0, { uTex: m1.tex }, { uRadius: NIGHT_OPEN, uMode: 1 });
+    }
 
     const px = G.read(m0);
     for (let y = 0; y < mh; y++) {

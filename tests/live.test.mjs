@@ -3,7 +3,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync, existsSync } from "node:fs";
-import { parseCameras, viewCheck, nextRate, refSize, isNight } from "../src/traffic/live.js";
+import { parseCameras, viewCheck, nextRate, refSize, isNight, wrongWay } from "../src/traffic/live.js";
 
 const valid = () => ({
   id: "d7-301", name: "I-105 at Sepulveda", route: "I-105", direction: "West", district: 7,
@@ -167,4 +167,30 @@ test("isNight: the same camera at dusk with lights on is night, in daylight it i
   assert.equal(isNight(read("d7-301-later")), false);
   assert.equal(isNight(new Uint8Array(100).fill(20)), true);
   assert.equal(isNight(new Uint8Array(100).fill(200)), false);
+});
+
+test("parseCameras accepts extra roads in view, each with its own calibration", () => {
+  const road = { name: "ramp", points: [[1, 2], [3, 4], [5, 6], [7, 8]], cycles: 3, dashCycleM: 14.6304, laneM: 3.6576, roi: { x: [-7.8, 4] } };
+  assert.equal(parseCameras({ cameras: [{ ...valid(), roads: [road] }] })[0].roads.length, 1);
+  assert.throws(() => parseCameras({ cameras: [{ ...valid(), roads: [{ ...road, points: [[1, 2]] }] }] }), /camera d7-301: roads\[0\]\.points/);
+  assert.throws(() => parseCameras({ cameras: [{ ...valid(), roads: [{ ...road, roi: { x: [4, -7.8] } }] }] }), /camera d7-301: roads\[0\]\.roi/);
+  assert.throws(() => parseCameras({ cameras: [{ ...valid(), roads: {} }] }), /camera d7-301: roads/);
+});
+
+test("the registry's extra roads parse", () => {
+  const cams = parseCameras(JSON.parse(readFileSync(new URL("../cameras.json", import.meta.url), "utf8")));
+  for (const c of cams) for (const r of c.roads || []) assert.ok(r.points.length === 4);
+});
+
+test("parseCameras accepts a one-way flow (away from or towards the camera) and rejects others", () => {
+  assert.equal(parseCameras({ cameras: [{ ...valid(), flow: "away" }] })[0].flow, "away");
+  assert.equal(parseCameras({ cameras: [{ ...valid(), flow: "towards" }] })[0].flow, "towards");
+  assert.throws(() => parseCameras({ cameras: [{ ...valid(), flow: "west" }] }), /camera d7-301: flow/);
+});
+
+test("wrongWay: on a one-way road a vehicle measured going the other way is an error", () => {
+  assert.equal(wrongWay("away", 1), false);
+  assert.equal(wrongWay("away", -1), true);
+  assert.equal(wrongWay("towards", 1), true);
+  assert.equal(wrongWay(undefined, -1), false); // both ways allowed
 });
