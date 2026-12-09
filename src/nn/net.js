@@ -235,8 +235,8 @@ export function createNet(model, blob, canvas = document.createElement("canvas")
     gl.drawArrays(gl.TRIANGLES, 0, 3);
   }
 
-  /** Runs the network on the input texture; returns the heads' raw outputs. */
-  function forward() {
+  /** Draws every layer on the input texture; returns the live tensors (the heads among them). */
+  function encode() {
     const t = new Map();
     model.ops.forEach((op, i) => {
       if (op.op === "focus") {
@@ -270,39 +270,109 @@ export function createNet(model, blob, canvas = document.createElement("canvas")
         if (n && lastUse.get(n) === i && t.has(n)) { release(t.get(n)); t.delete(n); }
       }
     });
-    const heads = model.heads.map((h) => {
-      const n = shapeOf(h.reg).w;
-      const read = (name) => {
-        const s = shapeOf(name), out = t.get(name), px = new Float32Array(out.w * out.h * 4);
-        gl.bindFramebuffer(gl.FRAMEBUFFER, out.fbo);
-        gl.readPixels(0, 0, out.w, out.h, gl.RGBA, gl.FLOAT, px);
-        // texels → channel-major planes (channel c of cell (x, y) at c·n·n + y·n + x)
-        const planes = new Float32Array(s.c * n * n);
-        for (let c = 0; c < s.c; c++) {
-          const b = c >> 2, lane = c & 3;
-          for (let y = 0; y < n; y++) for (let x = 0; x < n; x++) planes[c * n * n + y * n + x] = px[(y * out.w + b * n + x) * 4 + lane];
-        }
-        return planes;
-      };
-      return { stride: h.stride, n, reg: read(h.reg), obj: read(h.obj), cls: read(h.cls) };
+    return t;
+  }
+
+  const headNames = model.heads.flatMap((h) => [h.reg, h.obj, h.cls]);
+  /** A head tensor's texels → channel-major planes (channel c of cell (x, y) at c·n·n + y·n + x). */
+  function planes(name, px) {
+    const s = shapeOf(name), n = s.w, w = n * c4(s.c), out = new Float32Array(s.c * n * n);
+    for (let c = 0; c < s.c; c++) {
+      const b = c >> 2, lane = c & 3;
+      for (let y = 0; y < n; y++) for (let x = 0; x < n; x++) out[c * n * n + y * n + x] = px[(y * w + b * n + x) * 4 + lane];
+    }
+    return out;
+  }
+  const texels = (name) => { const s = shapeOf(name); return s.w * c4(s.c) * s.h * 4; };
+  function assemble(read) {
+    return model.heads.map((h) => ({ stride: h.stride, n: shapeOf(h.reg).w, reg: read(h.reg), obj: read(h.obj), cls: read(h.cls) }));
+  }
+
+  /** Runs the network on the input texture and waits for the heads' raw outputs. */
+  function forward() {
+    const t = encode();
+    const heads = assemble((name) => {
+      const out = t.get(name), px = new Float32Array(texels(name));
+      gl.bindFramebuffer(gl.FRAMEBUFFER, out.fbo);
+      gl.readPixels(0, 0, out.w, out.h, gl.RGBA, gl.FLOAT, px);
+      return planes(name, px);
     });
     for (const out of t.values()) release(out);
     return heads;
+  }
+
+  /*
+   * The same without waiting: the heads are copied into a pixel buffer behind a fence, and the
+   * page goes on (playing video, drawing) while the GPU works. The fence is polled; on a slow GPU
+   * this costs the page nothing but latency.
+   */
+  const offsets = new Map();
+  let bytes = 0;
+  for (const n of headNames) { offsets.set(n, bytes); bytes += texels(n) * 4; }
+  const pbo = gl.createBuffer();
+  gl.bindBuffer(gl.PIXEL_PACK_BUFFER, pbo);
+  gl.bufferData(gl.PIXEL_PACK_BUFFER, bytes, gl.STREAM_READ);
+  gl.bindBuffer(gl.PIXEL_PACK_BUFFER, null);
+  let busy = false;
+  function forwardAsync() {
+    if (busy) return Promise.reject(new Error("a detection is already running"));
+    busy = true;
+    const t = encode();
+    gl.bindBuffer(gl.PIXEL_PACK_BUFFER, pbo);
+    for (const n of headNames) {
+      const out = t.get(n);
+      gl.bindFramebuffer(gl.FRAMEBUFFER, out.fbo);
+      gl.readPixels(0, 0, out.w, out.h, gl.RGBA, gl.FLOAT, offsets.get(n));
+    }
+    gl.bindBuffer(gl.PIXEL_PACK_BUFFER, null);
+    for (const out of t.values()) release(out); // later draws are queued after these copies
+    const sync = gl.fenceSync(gl.SYNC_GPU_COMMANDS_COMPLETE, 0);
+    gl.flush();
+    return new Promise((resolve, reject) => {
+      const poll = () => {
+        const r = gl.clientWaitSync(sync, 0, 0);
+        if (r === gl.TIMEOUT_EXPIRED) { setTimeout(poll, 4); return; }
+        gl.deleteSync(sync);
+        busy = false;
+        if (r === gl.WAIT_FAILED) { reject(new Error("the GPU did not finish")); return; }
+        const all = new Float32Array(bytes / 4);
+        gl.bindBuffer(gl.PIXEL_PACK_BUFFER, pbo);
+        gl.getBufferSubData(gl.PIXEL_PACK_BUFFER, 0, all);
+        gl.bindBuffer(gl.PIXEL_PACK_BUFFER, null);
+        resolve(assemble((name) => planes(name, all.subarray(offsets.get(name) / 4, offsets.get(name) / 4 + texels(name)))));
+      };
+      setTimeout(poll, 0);
+    });
+  }
+
+  function prepare(source, crop) {
+    const fw = source.videoWidth || source.naturalWidth || source.width, fh = source.videoHeight || source.naturalHeight || source.height;
+    gl.bindTexture(gl.TEXTURE_2D, frameTex);
+    gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA8, gl.RGBA, gl.UNSIGNED_BYTE, source);
+    const fit = letterbox(crop.w, crop.h, S);
+    draw(P.prep, input, { uFrame: frameTex }, {}, { uCrop: [crop.x, crop.y, crop.w, crop.h], uFit: [fit.r, fit.w, fit.h], uFrameSize: [fw, fh] });
+    return fit;
+  }
+  function boxes(heads, crop, fit, threshold) {
+    return nms(decodeHeads(heads, threshold)).map((d) => ({
+      ...d, x0: crop.x + d.x0 / fit.r, y0: crop.y + d.y0 / fit.r, x1: crop.x + d.x1 / fit.r, y1: crop.y + d.y1 / fit.r, label: model.classes[d.cls],
+    }));
   }
 
   return {
     model,
     /** Detects vehicles in `crop` ({ x, y, w, h }) of a video frame, image or canvas. Boxes in frame pixels. */
     detect(source, crop, threshold = 0.3) {
-      const fw = source.videoWidth || source.naturalWidth || source.width, fh = source.videoHeight || source.naturalHeight || source.height;
-      gl.bindTexture(gl.TEXTURE_2D, frameTex);
-      gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA8, gl.RGBA, gl.UNSIGNED_BYTE, source);
-      const fit = letterbox(crop.w, crop.h, S);
-      draw(P.prep, input, { uFrame: frameTex }, {}, { uCrop: [crop.x, crop.y, crop.w, crop.h], uFit: [fit.r, fit.w, fit.h], uFrameSize: [fw, fh] });
-      return nms(decodeHeads(forward(), threshold)).map((d) => ({
-        ...d, x0: crop.x + d.x0 / fit.r, y0: crop.y + d.y0 / fit.r, x1: crop.x + d.x1 / fit.r, y1: crop.y + d.y1 / fit.r, label: model.classes[d.cls],
-      }));
+      const fit = prepare(source, crop);
+      return boxes(forward(), crop, fit, threshold);
     },
+    /** The same, resolved when the GPU is done; the frame is read at once. One at a time. */
+    detectAsync(source, crop, threshold = 0.3) {
+      if (busy) return Promise.reject(new Error("a detection is already running"));
+      const fit = prepare(source, crop);
+      return forwardAsync().then((heads) => boxes(heads, crop, fit, threshold));
+    },
+    get busy() { return busy; },
     /** For tests: runs the network on a raw input (S·S·3 floats, HWC, BGR 0–255); returns the heads. */
     forwardRaw(hwc) {
       const data = new Float32Array(S * S * 4);

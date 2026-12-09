@@ -302,3 +302,56 @@ test("splitTall leaves a blob that is not too tall alone", () => {
   const blobs = components(m, w, h);
   assert.deepEqual(splitTall(blobs, m, w, 1.2), blobs);
 });
+
+/* ---- low detection rates: a slow device sees each vehicle in only a few frames ---- */
+
+const box = (x0, y0, w, h) => ({ x0, y0, x1: x0 + w - 1, y1: y0 + h - 1 });
+
+test("a predicting tracker keeps a fast vehicle whose boxes no longer overlap between detections", () => {
+  // 30 px wide, moving 40 px per detection: consecutive boxes never touch
+  const plain = createTracker(), pred = createTracker({ predict: true });
+  for (let i = 0; i < 5; i++) { plain.update([box(10 + 40 * i, 50, 30, 20)], i * 0.5); pred.update([box(10 + 40 * i, 50, 30, 20)], i * 0.5); }
+  assert.ok(new Set(plain.tracks.map((t) => t.id)).size > 1, "the plain tracker loses it (the case this guards)");
+  assert.deepEqual(pred.tracks.map((t) => t.id), [1]);
+});
+
+test("a predicting tracker follows a vehicle that grows as it comes closer", () => {
+  // 30 m/s towards a camera 6 m up (focal length 800 px), seen every 0.4 s: 80 m to 20 m
+  const tk = createTracker({ predict: true });
+  for (let i = 0; i < 6; i++) {
+    const z = 80 - 12 * i, w = (800 * 1.8) / z, bottom = 100 + (800 * 6) / z, cx = 400 + (800 * 1.5) / z;
+    tk.update([box(cx - w / 2, bottom - 0.7 * w, w, 0.7 * w)], i * 0.4);
+  }
+  assert.deepEqual(tk.tracks.map((t) => t.id), [1]);
+});
+
+test("a predicting tracker does not join two vehicles passing side by side", () => {
+  const tk = createTracker({ predict: true });
+  for (let i = 0; i < 6; i++) tk.update([box(10 + 30 * i, 20, 30, 20), box(10 + 30 * i, 60, 30, 20)], i * 0.3);
+  assert.equal(tk.tracks.length, 2);
+  assert.deepEqual(tk.tracks.map((t) => t.box.y0), [20, 60]);
+});
+
+test("predictBox moves a track's box on by its velocity, and holds it without one", () => {
+  const tk = createTracker({ predict: true });
+  tk.update([box(0, 0, 10, 10)], 0);
+  assert.deepEqual(tk.predictBox(tk.tracks[0], 1), box(0, 0, 10, 10));
+  tk.update([box(20, 0, 10, 10)], 1);
+  const p = tk.predictBox(tk.tracks[0], 1.5);
+  assert.equal(p.x0, 30);
+  assert.equal(p.y0, 0);
+});
+
+test("the analyzer measures a speed from fewer zone samples when asked to (slow devices)", () => {
+  const H = homography([[0, 0], [100, 0], [100, 100], [0, 100]], [[0, 0], [10, 0], [10, 100], [0, 100]]);
+  const zone = { start: 20, end: 60 };
+  const run = (minSamples) => {
+    const a = createAnalyzer({ toRoad: (x, y) => applyHomography(H, x, y), zone, frameH: 1000, frameW: 1000, ...(minSamples ? { minSamples } : {}) });
+    const ev = [];
+    // 25 m/s, sampled every 0.6 s: 15, 30, 45, 60(out at 75)
+    for (let i = 0; i < 5; i++) { const z = 15 + 15 * i; ev.push(...a.update([{ id: 1, missed: 0, box: box(40, z - 10, 10, 10) }], i * 0.6)); }
+    return ev.find((e) => e.type === "speed");
+  };
+  assert.equal(run(), undefined, "default needs 5 samples in the zone");
+  assert.ok(Math.abs(run(3).speed - 25) < 0.5);
+});

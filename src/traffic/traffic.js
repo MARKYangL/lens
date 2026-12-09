@@ -157,15 +157,27 @@ if (!det) {
 let scene, video, tracker, analyzer, templates, records, log, stats;
 const W = () => det.width, Hh = () => det.height;
 
+// the vehicle detector for real footage (see "neural network detector" below)
+const detParam = params.get("det") || (params.get("nn") === "1" ? "nn" : null);
+const NN_HZ = 10, NN_SLOW_MS = 500, NN_PROBE = 4;
+let net = null, nnMs = null, nnHz = null;
+let nnState = detParam === "classic" ? "off" : "idle"; // idle → loading → probing → on | off
+let nnGen = 0, nnSince = Infinity, nnProbe = [], nnLastDone = null;
+const nnTracking = () => real() && nnState === "on";
+/** True while measurements count: the active detector is ready. */
+const analysing = () => (real() && nnState !== "off" ? nnState === "on" : det.ready);
 /** Fresh tracker, analyzer and records (the background model is kept). With keepLog, the
  *  previous log and results stay on screen until the new pass produces its own. */
 let stalePass = false;
+// ?debug=1: the pipeline's state, for diagnosing on a page
+if (params.get("debug") === "1") window.__lensDebug = () => ({ tracker, analyzer, records, nnState, nnMs });
 function resetAnalysis(keepLog = false) {
   stalePass = keepLog;
-  tracker = createTracker();
+  nnGen++; nnSince = Infinity; // a detection still running belongs to the previous pass
+  tracker = createTracker(nnTracking() ? { predict: true, maxMissed: 4 } : {});
   analyzer = state.mode === "sim"
     ? createAnalyzer({ groundZ, groundX, zone: ZONE, doubleLineX: DOUBLE_LINE_X, frameH: CAMERA.H, scale: det.scale })
-    : createAnalyzer({ toRoad: (x, y) => applyHomography(cal.H, x, y), zone: cal.zone, frameH: Hh(), frameW: W(), scale: det.scale });
+    : createAnalyzer({ toRoad: (x, y) => applyHomography(cal.H, x, y), zone: cal.zone, frameH: Hh(), frameW: W(), scale: det.scale, minSamples: nnTracking() ? 3 : 5 });
   records = new Map(); // track id → everything we know about the vehicle
   for (const e of extras) {
     e.tracker = createTracker({ firstId: e.firstId });
@@ -202,7 +214,7 @@ function dbg(msg) {
   }
   el.textContent += `${(performance.now() / 1000).toFixed(1)}s ${msg}\n`;
 }
-const BUILD = "2026-12-09j"; // shown in ?debug=1, to tell a cached script from the current one
+const BUILD = "2026-12-09k"; // shown in ?debug=1, to tell a cached script from the current one
 if (debugOn) queueMicrotask(() => dbg("build " + BUILD));
 const hostBox = document.createElement("div"); // keeps the video in the document: iOS will not decode a detached one
 hostBox.style.cssText = "position:fixed;width:1px;height:1px;opacity:0;pointer-events:none;overflow:hidden;left:0;top:0";
@@ -428,6 +440,10 @@ function frame(now) {
  * consecutive frames. Time stamps are media time, so speeds stay correct at any rate.
  */
 let lastMedia = null, lastProc = null;
+/** Playback rate within what browsers accept (Chromium: 1/16 to 16). Slower than that, frames are skipped. */
+function setRate(r) {
+  if (video) video.playbackRate = Math.min(1, Math.max(0.0625, r));
+}
 function scheduleVideoFrame() {
   if (!video) return;
   const v = video;
@@ -443,44 +459,42 @@ function onVideoFrame(v, t, presented) {
     live.ok = true;
     if (!camRef || t >= live.nextCheck || live.nextCheck - t > 60) checkView(v);
     // analysed media time: after the warm-up, while the view is the calibrated one
-    if ((det.ready || nnOn) && live.checked && !live.moved.value && lastMedia != null && t > lastMedia) live.seconds += Math.min(1, t - lastMedia);
+    if (analysing() && live.checked && !live.moved.value && lastMedia != null && t > lastMedia) live.seconds += Math.min(1, t - lastMedia);
   }
-  if (lastMedia != null && t < lastMedia - 0.5) { resetAnalysis(true); firstFrame = null; } // the clip looped: start a new pass
-  else if (lastMedia != null && !liveStream()) {
-    // slow playback down until enough frames get processed (frame counts, so any frame rate works)
+  // frames since the last one (decoders may skip), and the source frame rate
+  let adv = 1, srcFps = 15;
+  if (lastMedia != null) {
     if (presented != null && lastPresented != null) {
       if (firstFrame == null) firstFrame = { t: lastMedia, n: lastPresented };
-      const span = t - firstFrame.t, srcFps = span > 1 ? (presented - firstFrame.n) / span : 15;
-      v.playbackRate = nextRate(v.playbackRate, presented - lastPresented, srcFps);
-    } else v.playbackRate = nextRate(v.playbackRate, Math.round((t - lastMedia) * 15));
+      const span = t - firstFrame.t;
+      srcFps = span > 1 ? (presented - firstFrame.n) / span : 15;
+      adv = presented - lastPresented;
+    } else adv = Math.round((t - lastMedia) * 15);
   }
+  if (lastMedia != null && t < lastMedia - 0.5) { resetAnalysis(true); firstFrame = null; } // the clip looped: start a new pass
+  // slow playback down until enough frames get processed (the network paces it itself)
+  else if (lastMedia != null && !liveStream() && !(real() && nnState !== "off")) setRate(nextRate(v.playbackRate, adv, srcFps));
   lastMedia = t;
   lastPresented = presented;
   if (state.mode === "live" && (live.moved.value || !live.checked)) { publishLive(t); return; } // not (yet) the calibrated view: measure nothing
   const now = performance.now();
   if (lastProc != null) fps = fps * 0.9 + (1000 / Math.max(1, now - lastProc)) * 0.1;
   lastProc = now;
-  analyse(t, v);
+  analyse(t, v, adv, srcFps);
 }
 
-function analyse(t, source) {
-  let mask = null, blobs;
-  if (nnOn && real()) {
-    // a neural network finds the vehicles in every frame: no background to learn
-    det.show(source);
-    if (!net) return;
-    const t0 = performance.now();
-    const dets = net.detect(source, nnCrop());
-    nnMs = nnMs == null ? performance.now() - t0 : nnMs * 0.9 + (performance.now() - t0) * 0.1;
-    const k = det.scale; // the tracker works in mask pixels
-    blobs = dets.map((d) => ({ x0: d.x0 / k, y0: d.y0 / k, x1: d.x1 / k - 1, y1: d.y1 / k - 1, area: ((d.x1 - d.x0) * (d.y1 - d.y0)) / (k * k), score: d.score }));
-    blobs = roadBlobs(blobs, (cx, cy) => applyHomography(cal.H, cx, cy), k, { z: [-30, FAR_M], x: cal.roi && cal.roi.x ? cal.roi.x : [-Infinity, Infinity], maxWidth: Infinity });
-  } else {
-    mask = det.process(source);
-    if (!det.ready) return;
-    blobs = components(mask, det.maskWidth, det.maskHeight, state.mode === "sim" ? 40 : 12);
+function analyse(t, source, adv = 1, srcFps = 15) {
+  if (real() && nnState !== "off") {
+    // a neural network finds the vehicles: no background to learn. Until it is loaded and known to
+    // be fast enough here, the background detector keeps learning, to take over at once if not.
+    if (nnState === "on") det.show(source); else det.process(source);
+    nnFrame(t, source, adv, srcFps);
+    return;
   }
-  if (real() && mask) {
+  const mask = det.process(source);
+  if (!det.ready) return;
+  let blobs = components(mask, det.maskWidth, det.maskHeight, state.mode === "sim" ? 40 : 12);
+  if (real()) {
     // only blobs that can be one vehicle on a calibrated roadway (trees, poles, sky and roads not
     // calibrated are not; merged cars and headlight glare are too wide). The main road chooses first.
     // a column of vehicles one behind the other is cut apart first, then each part is judged
@@ -494,12 +508,17 @@ function analyse(t, source) {
       analyseExtra(e, mine, t);
     }
   }
+  track(t, blobs, source);
+}
+
+/** Tracks, measures and logs the vehicles found in the frame at media time t. */
+function track(t, blobs, source) {
   const { tracks, ended } = tracker.update(blobs, t);
   const events = analyzer.update(tracks, t);
 
   for (const tr of tracks) {
     if (tr.missed) continue;
-    const r = recordOf(tr.id), s = analyzer.get(tr.id), cam = toCam(tr.box);
+    const r = recordOf(tr.id), s = analyzer.get(tr.id), cam = toCam(nnTracking() ? tracker.predictBox(tr, source.currentTime ?? t) : tr.box);
     if (state.mode === "sim") {
       vote(r, cam);
       const truth = truthOf(r);
@@ -544,13 +563,73 @@ function analyse(t, source) {
   updateStats(t);
 }
 
-/* ---------------- neural network detector (?nn=1) ---------------- */
-const nnOn = params.get("nn") === "1";
-let net = null, nnMs = null;
-if (nnOn) {
+/* ---------------- neural network detector ---------------- */
+/*
+ * Real footage is searched by YOLOX-Tiny (src/nn) when the device runs it fast enough, else by the
+ * background detector. Results do not depend on the device: a recording is slowed down until the
+ * network sees NN_HZ frames per second of video; a live stream cannot wait, so a device that needs
+ * more than NN_SLOW_MS per detection uses the background detector instead. ?det=classic forces the
+ * background detector, ?det=nn the network (no fallback, for tests).
+ */
+function nnOff(why) {
+  if (nnState === "off") return;
+  dbg("vehicle detector: background (" + why + ")");
+  nnState = "off"; net = null;
+  resetAnalysis(true);
+}
+function nnLoad() {
+  nnState = "loading";
   Promise.all([import("../nn/net.js"), fetch("media/models/yolox-tiny.json").then((r) => r.json()), fetch("media/models/yolox-tiny.bin").then((r) => r.arrayBuffer())])
-    .then(([{ createNet }, model, blob]) => { net = createNet(model, blob); })
-    .catch((e) => { dbg("network failed: " + e.message); showError("liveError"); });
+    .then(([{ createNet }, model, blob]) => {
+      if (nnState !== "loading") return;
+      net = createNet(model, blob);
+      nnState = "probing";
+    })
+    .catch((e) => nnOff(e.message));
+}
+/** Called for every analysed video frame while the network may be the detector. */
+function nnFrame(t, source, adv, srcFps) {
+  if (nnState === "idle") nnLoad();
+  if (!net) return;
+  nnSince += adv;
+  const k = Math.max(1, Math.round(srcFps / NN_HZ)); // frames per detection
+  const pace = nnState === "on" && !liveStream();
+  if (net.busy) {
+    if (pace && nnSince > 2 * k) setRate(nextRate(video.playbackRate, nnSince / k)); // falling behind
+    return;
+  }
+  if (nnSince < k) return;
+  if (pace) setRate(nextRate(video.playbackRate, nnSince / k));
+  nnSince = 0;
+  const gen = nnGen, t0 = performance.now();
+  net.detectAsync(source, nnCrop()).then((dets) => {
+    if (gen !== nnGen || !net) return;
+    const done = performance.now(), ms = done - t0;
+    nnMs = nnMs == null ? ms : nnMs * 0.8 + ms * 0.2;
+    if (nnLastDone != null) { const hz = 1000 / Math.max(1, done - nnLastDone); nnHz = nnHz == null ? hz : nnHz * 0.8 + hz * 0.2; }
+    nnLastDone = done;
+    if (nnState === "probing") {
+      nnProbe.push(ms); // the first run also compiles the shaders: not counted
+      if (nnProbe.length < NN_PROBE) return;
+      const rest = nnProbe.slice(1).sort((a, b) => a - b), median = rest[rest.length >> 1];
+      dbg(`network: ${rest.map((m) => m.toFixed(0)).join(", ")} ms per detection`);
+      if (median > NN_SLOW_MS && detParam !== "nn") { nnOff(`${median.toFixed(0)} ms per detection`); return; }
+      nnState = "on";
+      resetAnalysis(true);
+      // a recording starts at the pace the network keeps, rather than settling there from 1×
+      if (!liveStream()) setRate((0.9 * k * 1000) / (srcFps * median));
+      return;
+    }
+    track(t, nnBlobs(dets), source);
+  }).catch((e) => nnOff(e.message));
+}
+/** Which detector the numbers come from: "nn", "classic", or null while undecided. */
+function detectorName() { return nnState === "on" ? "nn" : nnState === "off" ? "classic" : null; }
+/** Network boxes (frame pixels) → blobs in mask pixels on the calibrated roadway. */
+function nnBlobs(dets) {
+  const k = det.scale;
+  const blobs = dets.map((d) => ({ x0: d.x0 / k, y0: d.y0 / k, x1: d.x1 / k - 1, y1: d.y1 / k - 1, area: ((d.x1 - d.x0) * (d.y1 - d.y0)) / (k * k), score: d.score }));
+  return roadBlobs(blobs, (cx, cy) => applyHomography(cal.H, cx, cy), k, { z: [-30, FAR_M], x: cal.roi && cal.roi.x ? cal.roi.x : [-Infinity, Infinity], maxWidth: Infinity });
 }
 /** The part of the frame the network looks at: the calibrated roadway, from near to far. */
 function nnCrop() {
@@ -651,17 +730,22 @@ function drawOverlay() {
     return;
   }
   x.lineWidth = 2 * Math.max(0.75, k);
-  if (!det.ready && !(nnOn && real())) {
+  if (real() && nnState !== "off" && nnState !== "on") {
+    label(x, tr("nnLoading"), 16, 40 * k + 10, "rgba(5,6,10,.7)", "#7cf9ff");
+    return;
+  }
+  if (!analysing()) {
     label(x, tr("learning"), 16, 40 * k + 10, "rgba(5,6,10,.7)", "#7cf9ff");
     return;
   }
   const limit = state.limitMph * MPH;
   const roads = [{ tracker, analyzer, records, zone: state.mode === "sim" ? ZONE : cal.zone }, ...(real() ? extras.filter((e) => e.tracker).map((e) => ({ ...e, extra: true })) : [])];
+  const nn = nnTracking(), now = video ? video.currentTime : null; // network boxes: drawn where the vehicle is now
   for (const { tracker, analyzer, records, zone, extra } of roads) for (const t of tracker.tracks) {
-    if (t.missed || t.age < 3) continue;
+    if (t.missed || t.age < (nn ? 2 : 3)) continue;
     const s = analyzer.get(t.id), r = records.get(t.id) || (extra ? { violations: [], speed: null } : null); // another road keeps only speeds
     if (!s || !r || stationary(s)) continue; // a patch of light or a leftover, not a vehicle
-    const b = toCam(t.box);
+    const b = toCam(nn && now != null ? tracker.predictBox(t, now) : t.box);
     const bad = r.violations.length > 0 || (state.mode === "sim" && s.speed != null && s.speed > limit);
     const col = bad ? "#ff4d6a" : "#7cf9ff";
     x.strokeStyle = col;
@@ -669,11 +753,11 @@ function drawOverlay() {
     if (b.y1 - b.y0 < 22 * k && !r.violations.length) continue; // too small to label legibly
     // live speed only while the recent track is clean (merged or split boxes jump around)
     const nearZone = s.z != null && s.z > zone.start - 10 && s.z < zone.end + 15;
-    const speed = r.speed ?? (nearZone && s.samples.length >= 8 && fitResidual(s.samples) < 0.5 ? s.speed : null);
+    const speed = r.speed ?? (nearZone && s.samples.length >= (nn ? 4 : 8) && fitResidual(s.samples) < 0.5 ? s.speed : null);
     const text = [`#${t.id}`, speed != null ? fmtSpeed(speed) : null, r.plate].filter(Boolean).join("  ");
     label(x, text, b.x0 - 1, b.y0 - 4, bad ? "rgba(255,77,106,.9)" : "rgba(5,6,10,.75)", bad ? "#fff" : col);
   }
-  label(x, `${fps.toFixed(0)} fps` + (nnOn && real() ? `  ·  NN ${net ? (nnMs == null ? "…" : nnMs.toFixed(0) + " ms") : "loading"}` : "") + (real() && video && video.playbackRate < 0.99 ? `  ·  ${video.playbackRate.toFixed(2)}×` : ""), 12, oh - 14, "rgba(5,6,10,.6)", "#7cf9ff");
+  label(x, `${fps.toFixed(0)} fps` + (nnTracking() && nnMs != null ? `  ·  NN ${nnMs.toFixed(0)} ms` + (liveStream() && nnHz != null ? ` ${nnHz.toFixed(0)}/s` : "") : "") + (real() && video && video.playbackRate < 0.99 ? `  ·  ${video.playbackRate.toFixed(2)}×` : ""), 12, oh - 14, "rgba(5,6,10,.6)", "#7cf9ff");
 }
 
 /* ---------------- calibration handles (real footage) ---------------- */
@@ -745,7 +829,7 @@ function updateVideoStats(t) {
   stats = { tracks, measured: measured.length, meanSpeed: mean, medianSpeed: speeds.length ? speeds[speeds.length >> 1] : null, towards, away, violations: viol };
   if (state.mode === "live") publishLive(t, measured);
   else window.__traffic = {
-    mode: "video", stats, time: t,
+    mode: "video", detector: detectorName(), stats, time: t,
     vehicles: () => measured.map((r) => ({ id: r.id, speed: r.speed, dir: r.dir })),
   };
   $("#s-veh").textContent = measured.length;
@@ -757,7 +841,7 @@ function updateVideoStats(t) {
 /** window.__traffic for a live camera: read by the collector, which keeps only these numbers. */
 function publishLive(t, measured = [...records.values()].filter((r) => r.speed != null)) {
   window.__traffic = {
-    mode: "live", cam: cam.id, time: t, mediaSeconds: live.seconds, streamOk: live.ok, moved: { ...live.moved }, night: live.night,
+    mode: "live", cam: cam.id, detector: detectorName(), time: t, mediaSeconds: live.seconds, streamOk: live.ok, moved: { ...live.moved }, night: live.night,
     stats: stats || { tracks: 0, measured: 0, meanSpeed: null, medianSpeed: null, towards: 0, away: 0, violations: 0 },
     vehicles: () => measured.map((r) => ({ id: r.id, speed: r.speed, dir: r.dir })),
     // a view check on the current frame, for the collector at the end of its window (a turn in

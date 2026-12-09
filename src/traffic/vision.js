@@ -126,25 +126,56 @@ export function stationary(s) {
 /**
  * Greedy IoU tracker: each frame, pairs of (track, blob) are matched best-overlap-first.
  * Unmatched blobs start tracks; tracks unseen for `maxMissed` frames end.
+ *
+ * With `predict`, each track also keeps the velocity of its box edges (pixels per second), and a
+ * blob is matched against where the track should be now rather than where it was last seen. This
+ * is for detections that come only a few times a second (a neural network on a slow device): a
+ * near, fast car then moves further than its own size between detections, and its boxes no longer
+ * overlap. Pairs that do not overlap may still match when their centres are close, scaled by the
+ * box size (wider for a track whose velocity is not known yet); overlapping pairs always go first.
  */
-export function createTracker({ minIou = 0.15, maxMissed = 6, firstId = 1 } = {}) {
+export function createTracker({ minIou = 0.15, maxMissed = 6, firstId = 1, predict = false, horizon = 2 } = {}) {
   const tracks = [];
   let nextId = firstId;
+  const EDGES = ["x0", "y0", "x1", "y1"];
+  function predictBox(tr, t) {
+    if (!tr.vel) return tr.box;
+    const dt = Math.min(horizon, Math.max(0, t - tr.lastSeen)), p = {};
+    for (const e of EDGES) p[e] = tr.box[e] + tr.vel[e] * dt;
+    return p;
+  }
+  const centre = (b) => [(b.x0 + b.x1) / 2, (b.y0 + b.y1) / 2];
+  const size = (b) => Math.max(b.x1 - b.x0 + 1, b.y1 - b.y0 + 1);
+  function score(tr, b, t) {
+    const p = predict ? predictBox(tr, t) : tr.box, o = iou(p, b);
+    if (o >= minIou || !predict) return o;
+    const [px, py] = centre(p), [bx, by] = centre(b);
+    const gate = (tr.vel ? 1 : 3) * Math.max(size(p), size(b));
+    const d = Math.hypot(px - bx, py - by);
+    return d < gate ? minIou * 0.99 * (1 - d / gate) : 0; // below any overlapping pair
+  }
   return {
     tracks,
+    predictBox,
     update(blobs, t) {
       const pairs = [];
       tracks.forEach((tr, i) => blobs.forEach((b, j) => {
-        const o = iou(tr.box, b);
-        if (o >= minIou) pairs.push([o, i, j]);
+        const o = score(tr, b, t);
+        if (o >= minIou || (predict && o > 0)) pairs.push([o, i, j]);
       }));
       pairs.sort((a, b) => b[0] - a[0]);
       const usedT = new Set(), usedB = new Set();
       for (const [, i, j] of pairs) {
         if (usedT.has(i) || usedB.has(j)) continue;
         usedT.add(i); usedB.add(j);
-        const tr = tracks[i];
-        tr.box = blobs[j]; tr.missed = 0; tr.age++; tr.lastSeen = t;
+        const tr = tracks[i], b = blobs[j], dt = t - tr.lastSeen;
+        if (predict && dt > 0) {
+          const v = {};
+          for (const e of EDGES) v[e] = (b[e] - tr.box[e]) / dt;
+          if (tr.vel) for (const e of EDGES) v[e] = 0.5 * v[e] + 0.5 * tr.vel[e];
+          tr.vel = v;
+        }
+        tr.box = b; tr.missed = 0; tr.age++; tr.lastSeen = t;
       }
       tracks.forEach((tr, i) => { if (!usedT.has(i)) tr.missed++; });
       blobs.forEach((b, j) => {
@@ -224,10 +255,11 @@ export function applyHomography(H, x, y) {
  *
  * @param scale        mask pixels → camera pixels
  * @param doubleLineX  lateral position of a no-crossing line, or null for none
+ * @param minSamples   zone samples needed for a measurement (fewer when detections are sparse)
  * @param maxResidual  a zone measurement is rejected when its samples stray further than this
  *                     (metres, RMS) from a straight line: the track jumped between objects
  */
-export function createAnalyzer({ groundZ, groundX, toRoad, zone, doubleLineX = null, frameH, frameW = Infinity, scale = 1, edge = 2, maxResidual = 1.0 }) {
+export function createAnalyzer({ groundZ, groundX, toRoad, zone, doubleLineX = null, frameH, frameW = Infinity, scale = 1, edge = 2, maxResidual = 1.0, minSamples = 5 }) {
   const road = toRoad || ((x, y) => { const z = groundZ(y); return [groundX(x, z), z]; });
   const state = new Map(); // track id → analysis
   const inZone = (z) => z >= zone.start && z <= zone.end;
@@ -254,7 +286,7 @@ export function createAnalyzer({ groundZ, groundX, toRoad, zone, doubleLineX = n
 
       // speed: fit all samples inside the measurement zone, report once the vehicle has left it
       if (inZone(z)) s.zoneSamples.push({ t, z });
-      else if (s.measured == null && s.zoneSamples.length >= 5) {
+      else if (s.measured == null && s.zoneSamples.length >= minSamples) {
         const zs = s.zoneSamples.map((p) => p.z);
         const span = Math.max(...zs) - Math.min(...zs);
         if (span >= 0.6 * (zone.end - zone.start)) {

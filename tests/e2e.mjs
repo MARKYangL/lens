@@ -70,7 +70,7 @@ if (SHOTS) await page.screenshot({ path: `${SHOTS}/traffic.png` });
 
 // real footage: no ground truth, so check that speeds are plausible for a freeway
 errors.length = 0;
-await page.goto(`${BASE}/traffic.html?src=video&lang=en`);
+await page.goto(`${BASE}/traffic.html?src=video&det=classic&lang=en`);
 await page.waitForFunction(() => window.__traffic && window.__traffic.mode === "video" && window.__traffic.stats.measured >= 6, null, { timeout: 300000, polling: 1000 });
 const v = await page.evaluate(() => window.__traffic.stats);
 const mph = v.medianSpeed / 0.44704;
@@ -81,7 +81,7 @@ if (SHOTS) await page.screenshot({ path: `${SHOTS}/traffic-video.png` });
 
 // live source: a registry camera fed from a local file (as the collector does), calibration from cameras.json
 errors.length = 0;
-await page.goto(`${BASE}/traffic.html?src=live&cam=test-i495&video=media/i495.webm&lang=en`);
+await page.goto(`${BASE}/traffic.html?src=live&cam=test-i495&video=media/i495.webm&det=classic&lang=en`);
 await page.waitForFunction(() => window.__traffic && window.__traffic.mode === "live" && window.__traffic.stats.measured >= 6 && window.__traffic.mediaSeconds > 5, null, { timeout: 300000, polling: 1000 });
 const lv = await page.evaluate(() => ({ ...window.__traffic, speeds: window.__traffic.vehicles().map((v) => v.speed) }));
 const lmph = lv.stats.medianSpeed / 0.44704;
@@ -91,6 +91,18 @@ check(lv.moved.value === false && lv.streamOk === true, "live source: camera not
 check(lmph > 45 && lmph < 80, `live median speed is plausible (${lmph.toFixed(1)} mph)`);
 check(lv.stats.tracks >= lv.stats.measured && lv.mediaSeconds > 5, "live source counts tracks and analysed seconds");
 if (SHOTS) await page.screenshot({ path: `${SHOTS}/traffic-live.png` });
+
+// the neural network detector, forced (a slow machine would otherwise fall back): the recording is
+// slowed to its pace, so the result does not depend on how fast this machine is
+errors.length = 0;
+await page.goto(`${BASE}/traffic.html?src=live&cam=test-i495&video=media/i495.webm&det=nn&lang=en`);
+await page.waitForFunction(() => window.__traffic && window.__traffic.mode === "live" && window.__traffic.detector === "nn" && window.__traffic.stats.measured >= 3, null, { timeout: 900000, polling: 2000 });
+const nv = await page.evaluate(() => window.__traffic);
+const nmph = nv.stats.medianSpeed / 0.44704;
+console.log(`     network: ${nv.stats.measured} measured of ${nv.stats.tracks} tracks, median ${nmph.toFixed(1)} mph, ${nv.mediaSeconds.toFixed(1)} s analysed`);
+check(errors.length === 0, "network detector runs without errors" + (errors.length ? ": " + errors.join(" | ") : ""));
+check(nmph > 45 && nmph < 80, `network: median speed is plausible (${nmph.toFixed(1)} mph)`);
+if (SHOTS) await page.screenshot({ path: `${SHOTS}/traffic-nn.png` });
 
 // a camera whose calibrated size does not match the feed must refuse to measure
 errors.length = 0;
