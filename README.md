@@ -75,10 +75,10 @@ The **Live camera** source analyses public Caltrans freeway cameras ([CWWP2](htt
 - **Registry.** [`cameras.json`](cameras.json) lists each camera: stream, frame size, calibration, posted limit and a reference thumbnail.
 - **California markings.** California freeways use 12 ft dashes every 48 ft (14.63 m), not the federal 10 ft every 40 ft ([CA MUTCD 2026](https://dot.ca.gov/programs/safety-programs/camutcd), Figure 3A-102(CA), Detail 12). Using the federal spacing would read every speed 17% low. Each camera therefore carries its own dash cycle and lane width.
 - **Calibration from every dash.** A homography is fitted to every dash end on two adjacent lane lines, not to four points. On I-105 that is 12 points with 0.9 px mean reprojection error, and the dashes land within 0.1 m of their nominal stations. The along-lane offset between the two lines is a free shear, which does not change distances along a lane, so it is fixed at zero.
-- **Moved camera check.** These are pan-tilt-zoom cameras that operators turn. Every 30 s the live view's edges are compared with the reference thumbnail (a normalised correlation of row- and column-centred Sobel magnitudes, so lighting changes do not matter). A later frame scores 0.89, while a 5% pan scores 0.36 and a 1.15× zoom 0.28. Below 0.6, or if the feed's size changes, measuring stops until the view is back.
+- **Moved camera check.** These are pan-tilt-zoom cameras that operators turn. Every 30 s the live view is aligned with the reference thumbnail: the Sobel edges of log brightness, centred by row and column, are correlated over shifts of up to ±8 px and zooms from 0.87× to 1.15×. An unmoved camera lines up best where it is, even at night (a dark frame scores only 0.46, but at the identity). A 5% pan, a tilt or a 1.15× zoom lines up best somewhere else. Measuring stops when the best alignment is not the identity, nothing lines up, or the feed's size changes. A single score against a fixed threshold, the first version, failed every night frame.
 - **Volume and speed.** Volume counts every vehicle tracked through the zone. Speeds count only tracks that pass the line-fit test.
 
-[traffic-watch](https://github.com/MARKYangL/traffic-watch) runs this page on a schedule and publishes the hourly results.
+[traffic-watch](https://github.com/MARKYangL/traffic-watch) runs this page on a schedule and publishes the hourly results: **[dashboard](https://markyangl.github.io/traffic-watch/)**.
 
 ### Accuracy
 
@@ -169,7 +169,7 @@ Lens 是一个在浏览器里运行的实时 GPU 图像处理工具。输入可�
 - 车牌识别：边缘密度定位、Otsu 二值化、字符分割、模板匹配，再用车牌格式约束排除形近字。
 - 结果与模拟器的真实值对比：车牌识别正确率 100%，测速平均误差 1% 以内。
 - 真实录像：一段在天桥上拍摄的 I-495 高速公路视频（CC BY 4.0）。先离线防抖，再用车道虚线（美国标准：车道宽 12 英尺，虚线周期 40 英尺）做四点单应标定；GPU 端加了阴影剔除和抗抖动的背景比较，测速时用直线拟合残差过滤合并或断开的目标框。也可以上传自己的视频，拖动标定点。
-- 实时摄像头：接入加州交通局（Caltrans）公开的高速公路直播，边播放边分析，不录像、不存储、不识别车牌。加州高速公路的虚线是每 48 英尺一段 12 英尺长的线，和联邦标准的 40 英尺不同，所以每个摄像头单独记录虚线周期。标定时用两条车道线上的全部虚线端点拟合单应矩阵。这些摄像头可以被远程转动，页面每 30 秒把画面边缘和参考缩略图做一次相关比对，摄像头转动或分辨率变化时立即暂停测量。每小时的统计结果由 traffic-watch 采集和发布。
+- 实时摄像头：接入加州交通局（Caltrans）公开的高速公路直播，边播放边分析，不录像、不存储、不识别车牌。加州高速公路的虚线是每 48 英尺一段 12 英尺长的线，和联邦标准的 40 英尺不同，所以每个摄像头单独记录虚线周期。标定时用两条车道线上的全部虚线端点拟合单应矩阵。这些摄像头可以被远程转动，页面每 30 秒把画面边缘与参考缩略图在小范围平移和缩放内做对齐搜索：没动的摄像头在原位对齐最好，夜里也一样；平移、俯仰或缩放后最佳位置会偏开，这时或分辨率变化时立即暂停测量。每小时的统计结果由 traffic-watch 采集，发布在 https://markyangl.github.io/traffic-watch/ 。
 
 ## License
 
