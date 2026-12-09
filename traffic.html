@@ -14,6 +14,27 @@
   <meta name="twitter:card" content="summary_large_image" />
   <link rel="preload" href="fonts/space-grotesk-latin-700-normal.woff2" as="font" type="font/woff2" crossorigin />
   <link rel="stylesheet" href="style.css" />
+  <!-- fetch every module at once instead of one import level after another -->
+  <link rel="modulepreload" href="src/traffic/traffic.js" />
+  <link rel="modulepreload" href="src/traffic/scene.js" />
+  <link rel="modulepreload" href="src/traffic/detector.js" />
+  <link rel="modulepreload" href="src/traffic/vision.js" />
+  <link rel="modulepreload" href="src/traffic/strings.js" />
+  <link rel="modulepreload" href="src/traffic/live.js" />
+  <link rel="modulepreload" href="src/i18n.js" />
+  <link rel="modulepreload" href="src/gl.js" />
+  <script>
+    // a live camera: start on its registry, the stream player and the stream's server right away
+    if (/[?&]src=live\b/.test(location.search)) {
+      for (const [rel, href, as] of [["preload", "cameras.json", "fetch"], ["modulepreload", "src/vendor/hls.light.min.mjs"], ["preconnect", "https://wzmedia.dot.ca.gov"]]) {
+        const l = document.createElement("link");
+        l.rel = rel; l.href = href;
+        if (as) l.as = as;
+        if (rel !== "modulepreload") l.crossOrigin = "anonymous";
+        document.head.appendChild(l);
+      }
+    }
+  </script>
 </head>
 <body class="mode-sim">
   <header class="top">

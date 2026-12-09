@@ -123,8 +123,10 @@ export function createDetector(canvas, width, height) {
   const F = G.target(1, 1);
   let bgA = G.target(1, 1, "rgba16f"), bgB = G.target(1, 1, "rgba16f");
   const m0 = G.target(1, 1), m1 = G.target(1, 1);
-  // start-up frames, learnt at a fast rate: about 1.3 s of a 15 fps camera before vehicles are measured
-  const WARMUP = 20;
+  // start-up: boxes are shown after WARMUP frames (about half a second of a 15 fps camera), learnt
+  // at a fast rate. The model keeps learning faster than normal until SETTLE frames (about 3 s), so
+  // cars that stood in the first frames and were learnt into the background fade out quickly.
+  const WARMUP = 8, SETTLE = 48;
   let initialised = false, frames = 0;
   const opts = { ...DEFAULTS };
 
@@ -146,8 +148,8 @@ export function createDetector(canvas, width, height) {
     G.pass(INGEST, F, { uFrame: frameTex });
 
     G.pass(BACKGROUND, bgB, { uFrame: F.tex, uBg: bgA.tex }, {
-      uFast: frames < WARMUP ? 0.25 : opts.fast, // learn quickly at start-up
-      uSlow: frames < WARMUP ? 0.08 : opts.slow,
+      uFast: frames < WARMUP ? 0.4 : frames < SETTLE ? Math.max(opts.fast, 0.12) : opts.fast, // learn quickly at start-up
+      uSlow: frames < WARMUP ? 0.15 : frames < SETTLE ? Math.max(opts.slow, 0.04) : opts.slow,
       uThreshold: opts.threshold,
       uInit: initialised ? 0 : 1,
     });
@@ -181,7 +183,7 @@ export function createDetector(canvas, width, height) {
     G.upload(frameTex, image);
     G.pass(INGEST, bgA, { uFrame: frameTex });
     initialised = true;
-    frames = WARMUP + 1;
+    frames = SETTLE + 1;
   }
 
   /** Draws the camera image, the mask or the background model to the canvas. */

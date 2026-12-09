@@ -202,7 +202,7 @@ function dbg(msg) {
   }
   el.textContent += `${(performance.now() / 1000).toFixed(1)}s ${msg}\n`;
 }
-const BUILD = "2026-12-09h"; // shown in ?debug=1, to tell a cached script from the current one
+const BUILD = "2026-12-09i"; // shown in ?debug=1, to tell a cached script from the current one
 if (debugOn) queueMicrotask(() => dbg("build " + BUILD));
 const hostBox = document.createElement("div"); // keeps the video in the document: iOS will not decode a detached one
 hostBox.style.cssText = "position:fixed;width:1px;height:1px;opacity:0;pointer-events:none;overflow:hidden;left:0;top:0";
@@ -381,6 +381,7 @@ function cropCanvas(src, b, scaleTo) {
 }
 
 function tryPlate(r, box) {
+  if (!templates) return; // the reader is still being built (switched to the simulation during start-up)
   const x0 = Math.max(0, Math.floor(box.x0)), y0 = Math.max(0, Math.floor(box.y0));
   const x1 = Math.min(CAMERA.W - 1, Math.ceil(box.x1)), y1 = Math.min(CAMERA.H - 1, Math.ceil(box.y1));
   const w = x1 - x0 + 1, h = y1 - y0 + 1;
@@ -831,10 +832,11 @@ $("#show-overlay").addEventListener("change", (e) => (state.overlay = e.target.c
 
 /* ---------------- start ---------------- */
 if (det) {
-  // both the scene and the reader's templates need the plate font
+  // real footage reads no plates: start it at once. The simulation's scene and the plate reader's
+  // templates need the plate font, so the simulation waits for it.
+  if (state.mode !== "sim") { setMode(state.mode); requestAnimationFrame(frame); }
   await document.fonts.load(PLATE_FONT(40)).catch(() => {});
   templates = buildTemplates();
-  setMode(state.mode);
+  if (state.mode === "sim") { setMode(state.mode); requestAnimationFrame(frame); }
   applyLang();
-  requestAnimationFrame(frame);
 } else applyLang();
