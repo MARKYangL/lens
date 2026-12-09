@@ -82,7 +82,7 @@ if (SHOTS) await page.screenshot({ path: `${SHOTS}/traffic-video.png` });
 // live source: a registry camera fed from a local file (as the collector does), calibration from cameras.json
 errors.length = 0;
 await page.goto(`${BASE}/traffic.html?src=live&cam=test-i495&video=media/i495.webm&lang=en`);
-await page.waitForFunction(() => window.__traffic && window.__traffic.mode === "live" && window.__traffic.stats.measured >= 6, null, { timeout: 300000, polling: 1000 });
+await page.waitForFunction(() => window.__traffic && window.__traffic.mode === "live" && window.__traffic.stats.measured >= 6 && window.__traffic.mediaSeconds > 5, null, { timeout: 300000, polling: 1000 });
 const lv = await page.evaluate(() => ({ ...window.__traffic, speeds: window.__traffic.vehicles().map((v) => v.speed) }));
 const lmph = lv.stats.medianSpeed / 0.44704;
 console.log(`     live (test camera): ${lv.stats.measured} measured of ${lv.stats.tracks} tracks, median ${lmph.toFixed(1)} mph, ${lv.mediaSeconds.toFixed(1)} s analysed, match ${lv.moved.score?.toFixed(2)}`);

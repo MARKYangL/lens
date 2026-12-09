@@ -173,7 +173,7 @@ function dbg(msg) {
   }
   el.textContent += `${(performance.now() / 1000).toFixed(1)}s ${msg}\n`;
 }
-const BUILD = "2026-12-09b"; // shown in ?debug=1, to tell a cached script from the current one
+const BUILD = "2026-12-09c"; // shown in ?debug=1, to tell a cached script from the current one
 if (debugOn) queueMicrotask(() => dbg("build " + BUILD));
 const hostBox = document.createElement("div"); // keeps the video in the document: iOS will not decode a detached one
 hostBox.style.cssText = "position:fixed;width:1px;height:1px;opacity:0;pointer-events:none;overflow:hidden;left:0;top:0";
@@ -511,18 +511,22 @@ function drawZoneSim(x) {
 /** Real footage: the calibration quad, its handles and the measurement zone across the road. */
 function drawZoneVideo(x, k) {
   const toImg = (X, Z) => applyHomography(cal.Hinv, X, Z);
+  // across the calibrated roadway only (a camera's roi), so the lines sit on the lanes being measured
+  const [x0, x1] = cal.roi && cal.roi.x ? cal.roi.x : [-14, 12];
   x.setLineDash([8 * k, 6 * k]);
   x.strokeStyle = "rgba(255,255,255,.55)";
   for (const z of [cal.zone.start, cal.zone.end]) {
     x.beginPath();
-    for (let X = -14; X <= 12; X += 0.5) { const [px, py] = toImg(X, z); X === -14 ? x.moveTo(px, py) : x.lineTo(px, py); }
+    for (let X = x0; X <= x1 + 1e-9; X += 0.5) { const [px, py] = toImg(X, z); X === x0 ? x.moveTo(px, py) : x.lineTo(px, py); }
     x.stroke();
   }
   x.setLineDash([]);
-  const [lx, ly] = toImg(-14, cal.zone.start);
-  label(x, "0 m", lx - 46 * k, ly + 6 * k);
-  const [fx, fy] = toImg(-14, cal.zone.end);
-  label(x, `${cal.zone.end.toFixed(1)} m`, fx - 70 * k, fy + 6 * k);
+  // labels just outside the far end of each line, on the right side where the roadway ends
+  const [sx, sy] = toImg(x1, cal.zone.start), [ex, ey] = toImg(x1, cal.zone.end);
+  const W = x.canvas.width, H = x.canvas.height;
+  const put = (text, px, py) => label(x, text, Math.min(px + 6 * k, W - x.measureText(text).width - 16 * k), Math.min(py + 6 * k, H - 8 * k));
+  put(`${tr("zoneStart")} 0 m`, sx, sy);
+  put(`${tr("zoneEnd")} ${cal.zone.end.toFixed(1)} m`, ex, ey);
   // calibration quad and handles
   x.strokeStyle = "#f5c96a"; x.lineWidth = 1.5 * k;
   x.beginPath(); cal.points.forEach((p, i) => (i ? x.lineTo(...p) : x.moveTo(...p))); x.closePath(); x.stroke();

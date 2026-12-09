@@ -113,6 +113,8 @@ export function createDetector(canvas, width, height) {
   const F = G.target(1, 1);
   let bgA = G.target(1, 1, "rgba16f"), bgB = G.target(1, 1, "rgba16f");
   const m0 = G.target(1, 1), m1 = G.target(1, 1);
+  // start-up frames, learnt at a fast rate: about 1.3 s of a 15 fps camera before vehicles are measured
+  const WARMUP = 20;
   let initialised = false, frames = 0;
   const opts = { ...DEFAULTS };
 
@@ -134,8 +136,8 @@ export function createDetector(canvas, width, height) {
     G.pass(INGEST, F, { uFrame: frameTex });
 
     G.pass(BACKGROUND, bgB, { uFrame: F.tex, uBg: bgA.tex }, {
-      uFast: frames < 30 ? 0.2 : opts.fast, // learn quickly at start-up
-      uSlow: frames < 30 ? 0.05 : opts.slow,
+      uFast: frames < WARMUP ? 0.25 : opts.fast, // learn quickly at start-up
+      uSlow: frames < WARMUP ? 0.08 : opts.slow,
       uThreshold: opts.threshold,
       uInit: initialised ? 0 : 1,
     });
@@ -162,7 +164,7 @@ export function createDetector(canvas, width, height) {
     G.upload(frameTex, image);
     G.pass(INGEST, bgA, { uFrame: frameTex });
     initialised = true;
-    frames = 46;
+    frames = WARMUP + 1;
   }
 
   /** Draws the camera image, the mask or the background model to the canvas. */
@@ -179,7 +181,7 @@ export function createDetector(canvas, width, height) {
     get height() { return height; },
     get scale() { return width / mw; },
     /** Frames needed before the background model is trustworthy. */
-    get ready() { return frames > 45; },
+    get ready() { return frames > WARMUP; },
     reset() { initialised = false; frames = 0; },
   };
 }
