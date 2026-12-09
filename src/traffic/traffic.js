@@ -143,7 +143,7 @@ function loadVideo(src, background = null) {
     if (background && background.complete && background.naturalWidth === video.videoWidth) det.seedBackground(background);
     setOverlaySize(video.videoWidth, video.videoHeight);
     resetAnalysis();
-    lastMedia = lastPresented = null;
+    lastMedia = lastPresented = firstFrame = null;
     if (!state.paused) video.play().catch(() => {});
     scheduleVideoFrame();
   }, { once: true });
@@ -262,16 +262,19 @@ function scheduleVideoFrame() {
   if (v.requestVideoFrameCallback) v.requestVideoFrameCallback((now, meta) => onVideoFrame(v, meta.mediaTime, meta.presentedFrames));
   else requestAnimationFrame(() => onVideoFrame(v, v.currentTime, null));
 }
-let lastPresented = null;
+let lastPresented = null, firstFrame = null; // frame counter, and where the frame-rate estimate starts
 function onVideoFrame(v, t, presented) {
   if (v !== video || state.mode !== "video") return;
   scheduleVideoFrame();
   if (t === lastMedia) return;
-  if (lastMedia != null && t < lastMedia - 0.5) resetAnalysis(true); // the clip looped: start a new pass
+  if (lastMedia != null && t < lastMedia - 0.5) { resetAnalysis(true); firstFrame = null; } // the clip looped: start a new pass
   else if (lastMedia != null) {
-    // slow playback down until every frame gets processed (frame counts, so any frame rate works)
-    const advanced = presented != null && lastPresented != null ? presented - lastPresented : Math.round((t - lastMedia) * 30);
-    v.playbackRate = nextRate(v.playbackRate, advanced);
+    // slow playback down until enough frames get processed (frame counts, so any frame rate works)
+    if (presented != null && lastPresented != null) {
+      if (firstFrame == null) firstFrame = { t: lastMedia, n: lastPresented };
+      const span = t - firstFrame.t, srcFps = span > 1 ? (presented - firstFrame.n) / span : 15;
+      v.playbackRate = nextRate(v.playbackRate, presented - lastPresented, srcFps);
+    } else v.playbackRate = nextRate(v.playbackRate, Math.round((t - lastMedia) * 15));
   }
   lastMedia = t;
   lastPresented = presented;

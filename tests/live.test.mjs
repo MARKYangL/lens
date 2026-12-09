@@ -103,3 +103,12 @@ test("nextRate stays within its bounds", () => {
 test("nextRate holds steady when exactly one frame was skipped", () => {
   assert.equal(nextRate(0.4, 2), 0.4);
 });
+
+test("nextRate treats a 30 fps clip processed every other frame as keeping up", () => {
+  assert.ok(Math.abs(nextRate(0.5, 2, 30) - 0.525) < 1e-9);
+});
+
+test("nextRate slows a 50 fps clip only when it falls behind 15 frames a second", () => {
+  assert.equal(nextRate(1, 6, 50), 1);
+  assert.equal(nextRate(1, 10, 50), 0.85);
+});
