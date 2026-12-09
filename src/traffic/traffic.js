@@ -202,7 +202,7 @@ function dbg(msg) {
   }
   el.textContent += `${(performance.now() / 1000).toFixed(1)}s ${msg}\n`;
 }
-const BUILD = "2026-12-09i"; // shown in ?debug=1, to tell a cached script from the current one
+const BUILD = "2026-12-09j"; // shown in ?debug=1, to tell a cached script from the current one
 if (debugOn) queueMicrotask(() => dbg("build " + BUILD));
 const hostBox = document.createElement("div"); // keeps the video in the document: iOS will not decode a detached one
 hostBox.style.cssText = "position:fixed;width:1px;height:1px;opacity:0;pointer-events:none;overflow:hidden;left:0;top:0";
@@ -443,7 +443,7 @@ function onVideoFrame(v, t, presented) {
     live.ok = true;
     if (!camRef || t >= live.nextCheck || live.nextCheck - t > 60) checkView(v);
     // analysed media time: after the warm-up, while the view is the calibrated one
-    if (det.ready && live.checked && !live.moved.value && lastMedia != null && t > lastMedia) live.seconds += Math.min(1, t - lastMedia);
+    if ((det.ready || nnOn) && live.checked && !live.moved.value && lastMedia != null && t > lastMedia) live.seconds += Math.min(1, t - lastMedia);
   }
   if (lastMedia != null && t < lastMedia - 0.5) { resetAnalysis(true); firstFrame = null; } // the clip looped: start a new pass
   else if (lastMedia != null && !liveStream()) {
@@ -464,11 +464,23 @@ function onVideoFrame(v, t, presented) {
 }
 
 function analyse(t, source) {
-  const mask = det.process(source);
-  if (!det.ready) return;
-  const minArea = state.mode === "sim" ? 40 : 12;
-  let blobs = components(mask, det.maskWidth, det.maskHeight, minArea);
-  if (real()) {
+  let mask = null, blobs;
+  if (nnOn && real()) {
+    // a neural network finds the vehicles in every frame: no background to learn
+    det.show(source);
+    if (!net) return;
+    const t0 = performance.now();
+    const dets = net.detect(source, nnCrop());
+    nnMs = nnMs == null ? performance.now() - t0 : nnMs * 0.9 + (performance.now() - t0) * 0.1;
+    const k = det.scale; // the tracker works in mask pixels
+    blobs = dets.map((d) => ({ x0: d.x0 / k, y0: d.y0 / k, x1: d.x1 / k - 1, y1: d.y1 / k - 1, area: ((d.x1 - d.x0) * (d.y1 - d.y0)) / (k * k), score: d.score }));
+    blobs = roadBlobs(blobs, (cx, cy) => applyHomography(cal.H, cx, cy), k, { z: [-30, FAR_M], x: cal.roi && cal.roi.x ? cal.roi.x : [-Infinity, Infinity], maxWidth: Infinity });
+  } else {
+    mask = det.process(source);
+    if (!det.ready) return;
+    blobs = components(mask, det.maskWidth, det.maskHeight, state.mode === "sim" ? 40 : 12);
+  }
+  if (real() && mask) {
     // only blobs that can be one vehicle on a calibrated roadway (trees, poles, sky and roads not
     // calibrated are not; merged cars and headlight glare are too wide). The main road chooses first.
     // a column of vehicles one behind the other is cut apart first, then each part is judged
@@ -530,6 +542,28 @@ function analyse(t, source) {
     analyzer.forget(tr.id);
   }
   updateStats(t);
+}
+
+/* ---------------- neural network detector (?nn=1) ---------------- */
+const nnOn = params.get("nn") === "1";
+let net = null, nnMs = null;
+if (nnOn) {
+  Promise.all([import("../nn/net.js"), fetch("media/models/yolox-tiny.json").then((r) => r.json()), fetch("media/models/yolox-tiny.bin").then((r) => r.arrayBuffer())])
+    .then(([{ createNet }, model, blob]) => { net = createNet(model, blob); })
+    .catch((e) => { dbg("network failed: " + e.message); showError("liveError"); });
+}
+/** The part of the frame the network looks at: the calibrated roadway, from near to far. */
+function nnCrop() {
+  const [xa, xb] = cal.roi && cal.roi.x ? cal.roi.x : [-14, 12];
+  let x0 = Infinity, y0 = Infinity, x1 = -Infinity, y1 = -Infinity;
+  for (const z of [-10, 0, 25, 50, 100, 150, FAR_M]) for (const X of [xa - 2, xb + 2]) {
+    const [px, py] = applyHomography(cal.Hinv, X, z);
+    if (!Number.isFinite(px) || !Number.isFinite(py)) continue;
+    x0 = Math.min(x0, px); x1 = Math.max(x1, px); y0 = Math.min(y0, py); y1 = Math.max(y1, py);
+  }
+  const W0 = det.width, H0 = det.height;
+  x0 = Math.max(0, Math.floor(x0)); y0 = Math.max(0, Math.floor(y0 - 40)); x1 = Math.min(W0, Math.ceil(x1)); y1 = Math.min(H0, Math.ceil(y1));
+  return x1 - x0 < 64 || y1 - y0 < 64 ? { x: 0, y: 0, w: W0, h: H0 } : { x: x0, y: y0, w: x1 - x0, h: y1 - y0 };
 }
 
 /** The blobs that can be one vehicle on a calibrated road ({ H, laneM, roi }). */
@@ -617,7 +651,7 @@ function drawOverlay() {
     return;
   }
   x.lineWidth = 2 * Math.max(0.75, k);
-  if (!det.ready) {
+  if (!det.ready && !(nnOn && real())) {
     label(x, tr("learning"), 16, 40 * k + 10, "rgba(5,6,10,.7)", "#7cf9ff");
     return;
   }
@@ -639,7 +673,7 @@ function drawOverlay() {
     const text = [`#${t.id}`, speed != null ? fmtSpeed(speed) : null, r.plate].filter(Boolean).join("  ");
     label(x, text, b.x0 - 1, b.y0 - 4, bad ? "rgba(255,77,106,.9)" : "rgba(5,6,10,.75)", bad ? "#fff" : col);
   }
-  label(x, `${fps.toFixed(0)} fps` + (real() && video && video.playbackRate < 0.99 ? `  ·  ${video.playbackRate.toFixed(2)}×` : ""), 12, oh - 14, "rgba(5,6,10,.6)", "#7cf9ff");
+  label(x, `${fps.toFixed(0)} fps` + (nnOn && real() ? `  ·  NN ${net ? (nnMs == null ? "…" : nnMs.toFixed(0) + " ms") : "loading"}` : "") + (real() && video && video.playbackRate < 0.99 ? `  ·  ${video.playbackRate.toFixed(2)}×` : ""), 12, oh - 14, "rgba(5,6,10,.6)", "#7cf9ff");
 }
 
 /* ---------------- calibration handles (real footage) ---------------- */

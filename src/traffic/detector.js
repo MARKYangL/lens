@@ -186,13 +186,19 @@ export function createDetector(canvas, width, height) {
     frames = SETTLE + 1;
   }
 
+  /** Takes a frame for display only (no motion detection), e.g. when a neural network finds the vehicles. */
+  function show(source) {
+    G.upload(frameTex, source);
+    G.pass(INGEST, F, { uFrame: frameTex });
+  }
+
   /** Draws the camera image, the mask or the background model to the canvas. */
   function present(view = 0) {
     G.pass(VIEW, null, { uFrame: F.tex, uBg: bgA.tex, uMask: m0.tex }, { uView: view });
   }
 
   return {
-    process, present, resize, seedBackground, options: opts,
+    process, show, present, resize, seedBackground, options: opts,
     get mask() { return mask; },
     get maskWidth() { return mw; },
     get maskHeight() { return mh; },

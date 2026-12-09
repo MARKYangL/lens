@@ -9,3 +9,12 @@ Source: https://commons.wikimedia.org/wiki/File:I495_towards_i270_spur_from_brad
 Changes: stabilised (vid.stab, tripod mode), cropped, scaled to 960×540, audio removed, re-encoded.
 `i495-background.jpg` is the per-pixel median of the stabilised clip (the empty road).
 These derived files are shared under the same CC BY 4.0 license.
+
+## models/yolox-tiny.json, models/yolox-tiny.bin
+
+Converted from the **YOLOX-Tiny** COCO weights (`yolox_tiny.onnx`, release 0.1.1rc0) by Megvii,
+licensed under the [Apache License 2.0](https://www.apache.org/licenses/LICENSE-2.0).
+Source: https://github.com/Megvii-BaseDetection/YOLOX
+
+Changes: converted with `tools/yolox/convert.py` (batch-norm already folded in the ONNX export;
+convolutions fused with their activation and residual add; larger layers quantised to int8 per output channel).
