@@ -212,7 +212,12 @@ function loadVideo(src, background = null, { loop = true, hlsStream = false } = 
     // never a silent blank: no picture within 20 s is reported as offline
     setTimeout(() => { if (v === video && !v.videoWidth) { dbg("no picture after 20 s"); showError("liveError"); } }, 20000);
   }
-  video.addEventListener("loadedmetadata", () => {
+  // set up on the first event that knows the picture size: iOS reports 0x0 at loadedmetadata for
+  // Media Source streams and only learns the size by canplay (or a resize event)
+  let ready = false;
+  const setup = () => {
+    if (ready || v !== video || !v.videoWidth) return;
+    ready = true;
     det.resize(video.videoWidth, video.videoHeight);
     if (background && background.complete && background.naturalWidth === video.videoWidth) det.seedBackground(background);
     setOverlaySize(video.videoWidth, video.videoHeight);
@@ -220,7 +225,8 @@ function loadVideo(src, background = null, { loop = true, hlsStream = false } = 
     lastMedia = lastPresented = firstFrame = null;
     if (!state.paused) video.play().catch(() => {});
     scheduleVideoFrame();
-  }, { once: true });
+  };
+  for (const ev of ["loadedmetadata", "resize", "loadeddata", "canplay", "playing"]) video.addEventListener(ev, setup);
   video.addEventListener("error", () => { live.ok = false; showError(state.mode === "live" ? "liveError" : "videoError"); });
 }
 function showError(key) { $("#error").textContent = tr(key); $("#error").hidden = false; }
