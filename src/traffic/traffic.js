@@ -173,6 +173,8 @@ function dbg(msg) {
   }
   el.textContent += `${(performance.now() / 1000).toFixed(1)}s ${msg}\n`;
 }
+const BUILD = "2026-12-09b"; // shown in ?debug=1, to tell a cached script from the current one
+if (debugOn) queueMicrotask(() => dbg("build " + BUILD));
 const hostBox = document.createElement("div"); // keeps the video in the document: iOS will not decode a detached one
 hostBox.style.cssText = "position:fixed;width:1px;height:1px;opacity:0;pointer-events:none;overflow:hidden;left:0;top:0";
 document.body.appendChild(hostBox);
@@ -218,6 +220,7 @@ function loadVideo(src, background = null, { loop = true, hlsStream = false } = 
   const setup = () => {
     if (ready || v !== video || !v.videoWidth) return;
     ready = true;
+    dbg(`setup ${v.videoWidth}x${v.videoHeight}`);
     det.resize(video.videoWidth, video.videoHeight);
     if (background && background.complete && background.naturalWidth === video.videoWidth) det.seedBackground(background);
     setOverlaySize(video.videoWidth, video.videoHeight);
