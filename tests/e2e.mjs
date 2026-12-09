@@ -93,7 +93,8 @@ check(lv.stats.tracks >= lv.stats.measured && lv.mediaSeconds > 5, "live source 
 if (SHOTS) await page.screenshot({ path: `${SHOTS}/traffic-live.png` });
 
 // the neural network detector, forced (a slow machine would otherwise fall back): the recording is
-// slowed to its pace, so the result does not depend on how fast this machine is
+// slowed to its pace, so the result does not depend on how fast this machine is. WebGL is emulated
+// here, so the network runs on the CPU (WebAssembly)
 errors.length = 0;
 await page.goto(`${BASE}/traffic.html?src=live&cam=test-i495&video=media/i495.webm&det=nn&lang=en`);
 await page.waitForFunction(() => window.__traffic && window.__traffic.mode === "live" && window.__traffic.detector === "nn" && window.__traffic.stats.measured >= 3, null, { timeout: 900000, polling: 2000 });
@@ -103,6 +104,13 @@ console.log(`     network: ${nv.stats.measured} measured of ${nv.stats.tracks} t
 check(errors.length === 0, "network detector runs without errors" + (errors.length ? ": " + errors.join(" | ") : ""));
 check(nmph > 45 && nmph < 80, `network: median speed is plausible (${nmph.toFixed(1)} mph)`);
 if (SHOTS) await page.screenshot({ path: `${SHOTS}/traffic-nn.png` });
+
+// the same network on the GPU engine (phones and computers with a GPU); slow here, where WebGL is emulated
+errors.length = 0;
+await page.goto(`${BASE}/traffic.html?src=live&cam=test-i495&video=media/i495.webm&det=nn&nnb=gpu&debug=1&lang=en`);
+await page.waitForFunction(() => window.__traffic && window.__traffic.detector === "nn" && window.__lensDebug().tracker.tracks.length > 0, null, { timeout: 300000, polling: 2000 });
+const gpu = await page.evaluate(() => document.querySelector("#debug").textContent);
+check(errors.length === 0 && /network on the GPU/.test(gpu), "the GPU network engine runs and finds vehicles" + (errors.length ? ": " + errors.join(" | ") : ""));
 
 // a camera whose calibrated size does not match the feed must refuse to measure
 errors.length = 0;

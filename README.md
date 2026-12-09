@@ -12,7 +12,7 @@
 - **CPU vs GPU benchmark** on the current frame, with an automatic check that both produce the same pixels.
 - **Live histogram and HUD:** FPS, GPU time (where the browser exposes timer queries), resolution and pass count.
 - **Shareable pipelines.** The whole filter stack lives in the URL, e.g. [`#sobel(strength=2.2,color=1)|thermal`](https://markyangl.github.io/lens/#sobel(strength=2.2,color=1)|thermal).
-- **Zero dependencies and no build step.** Plain ES modules, about 3,300 lines of JavaScript. (The live-camera page lazy-loads a vendored copy of hls.js, only in browsers without native HLS.)
+- **Zero dependencies and no build step.** Plain ES modules, about 3,300 lines of JavaScript. (The one compiled piece, the network's WebAssembly kernels, is committed with its C source and build script.) (The live-camera page lazy-loads a vendored copy of hls.js, only in browsers without native HLS.)
 - **Private by design.** Frames never leave the device.
 
 ## Filters
@@ -77,6 +77,7 @@ Background subtraction cannot see a car that stops, and at night it sees light. 
 
 - **Converted model.** `tools/yolox/convert.py` turns the ONNX export into 102 operations and a 4.9 MB weight file. Each convolution is fused with its SiLU activation and residual add, the space-to-depth stem becomes one pass, and larger layers are quantised to int8 per output channel. A NumPy reference (`tools/yolox/reference.py`) reproduces the ONNX outputs. The quantised model finds the same boxes on test frames: 28 of 28 by day, 7 of 8 at night.
 - **Engine.** Tensors live in `RGBA16F` textures with four channels per texel. Each layer is one fragment-shader pass that computes a convolution as 4×4 matrix products. Textures are pooled and reused after their last reader. Only the three detection heads are read back, through a pixel buffer behind a fence, so the page keeps playing while the GPU works. Outputs match the reference to within half-float error.
+- **On the CPU too.** Where WebGL is emulated in software (servers without a GPU, some low-end machines), shaders are slow: about 1.9 s per detection. There the same model and weights run through convolution kernels written in C for WebAssembly SIMD (`src/nn/cpu.c`, 7 KB compiled). Each kernel computes 2 pixels × 16 output channels per step, loading 2 values and 4 weight vectors for 32 multiply-adds. They run in Web Workers. A cross-origin-isolated page gets one worker per core (up to 4) sharing one memory. Each worker computes a band of rows of every layer, and the workers meet at an `Atomics` barrier between layers. Outputs match the NumPy reference to 1e-5. A detection takes about 300 ms on one thread and 130–240 ms on four, against 1.9 s through the emulated GPU. The page picks the CPU when the WebGL renderer is a software one; `?nnb=cpu` or `?nnb=gpu` chooses.
 - **Only the road.** The network sees the crop of the frame that covers the calibrated roadway, letterboxed to 416×416. Cars, buses, trucks and motorcycles are kept, and only boxes standing on the road.
 - **Same results on any device.** A recording is slowed down until the network sees about 10 frames per second of video, so a slow phone gives the same numbers as a fast laptop, only later. A live stream cannot wait. On the first detections the page measures how long each one takes. Above 500 ms it switches to the background detector, which had been learning the road in the meantime. The tracker predicts where each box should be from its edges' velocities, so a car that moves further than its own length between detections keeps its track. A speed then needs 3 samples in the zone instead of 5, and boxes are drawn where the car is now, not where it was detected. `?det=classic` or `?det=nn` picks a detector.
 - **Effect.** On a 20 s night recording of I-105 the background detector measured 0 of 4 tracks. The network measured 6 of 7, at a plausible median of 51 mph. By day both measured the 10 cars that crossed the zone, with medians within 2 mph of each other.
@@ -103,8 +104,9 @@ Typical results on fixed seeds in headless Chromium: 100% of plates read correct
 | `src/traffic/detector.js` | GPU background subtraction, shadow and night-glow suppression, shake tolerance, morphology |
 | `src/traffic/vision.js` | Components, tracker, homography, speed and lane analysis, plate reader (pure functions, unit-tested in Node) |
 | `src/traffic/live.js` | Camera registry validation, the moved-camera view check (day and night), playback pacing (pure functions, unit-tested) |
-| `src/nn/` | WebGL2 inference engine (`net.js`) and YOLOX decoding, NMS, letterbox (`yolox.js`) |
-| `tools/yolox/` | ONNX → Lens model converter, NumPy reference (Python, offline) |
+| `src/nn/` | Inference engines: WebGL2 (`net.js`), WebAssembly SIMD in workers (`cpu.c` → `cpu.wasm`, `cpucore.js`, `cpu.js`, `cpu-worker.js`); YOLOX decoding, NMS, letterbox (`yolox.js`) |
+| `tools/yolox/` | ONNX → Lens model converter, NumPy reference, test fixture (Python, offline) |
+| `tools/build-cpu.sh` | Builds the WebAssembly kernels (clang, wasm-ld) |
 | `src/traffic/traffic.js` | Page: simulation, video and live sources, calibration handles, overlay, violation log, scoring |
 | `cameras.json`, `media/cams/` | Live camera registry and reference thumbnails |
 | `media/` | The real-footage clip (WebM and MP4), its median background, the converted detector (`models/`), [credits](media/CREDITS.md) |
@@ -186,6 +188,7 @@ Lens 是一个在浏览器里运行的实时 GPU 图像处理工具。输入可�
 - 真实录像：一段在天桥上拍摄的 I-495 高速公路视频（CC BY 4.0）。先离线防抖，再用车道虚线（美国标准：车道宽 12 英尺，虚线周期 40 英尺）做四点单应标定；GPU 端加了阴影剔除和抗抖动的背景比较，测速时用直线拟合残差过滤合并或断开的目标框。也可以上传自己的视频，拖动标定点。
 - 实时摄像头：接入加州交通局（Caltrans）公开的高速公路直播，边播放边分析，不录像、不存储、不识别车牌。加州高速公路的虚线是每 48 英尺一段 12 英尺长的线，和联邦标准的 40 英尺不同，所以每个摄像头单独记录虚线周期。标定时用两条车道线上的全部虚线端点拟合单应矩阵。这些摄像头可以被远程转动，页面每 30 秒把画面边缘与参考缩略图在小范围平移和缩放内做对齐搜索：没动的摄像头在原位对齐最好，夜里也一样；平移、俯仰或缩放后最佳位置会偏开，这时或分辨率变化时立即暂停测量。每小时的统计结果由 traffic-watch 采集，发布在 https://markyangl.github.io/traffic-watch/ 。
 - 神经网络检测：真实画面改用 YOLOX-Tiny（Apache-2.0）检测车辆，跑在自己写的 WebGL2 推理引擎上，不依赖推理库。模型转换为 int8，大小 4.9 MB。只检测标定路面范围内的车，结果通过带 fence 的像素缓冲异步读回，检测时画面不卡。结果不随设备变化：录像会放慢到网络每秒能处理约 10 帧；直播没法等，页面先测几次检测耗时，超过 500 ms 就换回背景建模检测器。跟踪器按框的运动预测位置，所以检测帧率低时也跟得住快车。在 I-105 一段 20 秒的夜间录像上，背景检测器测到 0 辆（共 4 条轨迹），神经网络测到 6 辆（共 7 条），中位数 51 mph。
+- CPU 推理：没有显卡、WebGL 靠软件模拟的设备（比如云服务器）上，着色器很慢，一次检测要 1.9 秒。这时同一个模型改用 C 写的 WebAssembly SIMD 卷积内核，在 Web Worker 里运行；页面开启跨源隔离时，最多 4 个线程共享内存，按行分工计算每一层，层与层之间用 Atomics 同步。结果和 NumPy 参考实现的差异在 1e-5 以内。单线程一次约 300 ms，四线程 130–240 ms。
 
 Vehicle detection model: YOLOX-Tiny by Megvii, Apache-2.0 ([credits](media/CREDITS.md)).
 

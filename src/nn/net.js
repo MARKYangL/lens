@@ -360,7 +360,7 @@ export function createNet(model, blob, canvas = document.createElement("canvas")
   }
 
   return {
-    model,
+    model, backend: "gpu",
     /** Detects vehicles in `crop` ({ x, y, w, h }) of a video frame, image or canvas. Boxes in frame pixels. */
     detect(source, crop, threshold = 0.3) {
       const fit = prepare(source, crop);

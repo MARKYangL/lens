@@ -120,6 +120,9 @@ $("#lang").addEventListener("click", () => {
 /* ---------------- units ---------------- */
 const metric = () => state.lang === "zh";
 const fmtSpeed = (ms) => (metric() ? `${Math.round(ms * 3.6)} km/h` : `${Math.round(ms / MPH)} mph`);
+/** On a live camera, speeding is more than this over the posted limit (as traffic-watch counts it). */
+const OVER_LIMIT_MPH = 10;
+const speedingMph = () => state.limitMph + (state.mode === "live" ? OVER_LIMIT_MPH : 0);
 function showLimit() {
   $("#limit-out").textContent = metric() ? `${Math.round(state.limitMph * 1.609344)} km/h` : `${state.limitMph} mph`;
 }
@@ -214,7 +217,7 @@ function dbg(msg) {
   }
   el.textContent += `${(performance.now() / 1000).toFixed(1)}s ${msg}\n`;
 }
-const BUILD = "2026-12-09k"; // shown in ?debug=1, to tell a cached script from the current one
+const BUILD = "2026-12-09l"; // shown in ?debug=1, to tell a cached script from the current one
 if (debugOn) queueMicrotask(() => dbg("build " + BUILD));
 const hostBox = document.createElement("div"); // keeps the video in the document: iOS will not decode a detached one
 hostBox.style.cssText = "position:fixed;width:1px;height:1px;opacity:0;pointer-events:none;overflow:hidden;left:0;top:0";
@@ -316,8 +319,9 @@ async function startLive(id) {
   sel.replaceChildren(...list.filter((c) => c.stream || c.id === pick.id).map((c) => new Option(c.name, c.id, false, c.id === pick.id)));
   useCalibration(cam);
   useExtraRoads(cam.roads);
-  state.limitMph = cam.postedMph + 10; // speeding: more than 10 mph over the posted limit
+  state.limitMph = cam.postedMph; // the slider shows the posted limit; speeding is OVER_LIMIT_MPH above it
   $("#limit").value = Math.min(85, Math.max(50, state.limitMph));
+  showLimit();
   live.seconds = 0; live.ok = false; live.nextCheck = 0;
   live.moved = { value: false, reason: null, score: null, ever: false };
   live.checked = false; // nothing is measured until the first view check has passed
@@ -549,7 +553,7 @@ function track(t, blobs, source) {
       // a one-way roadway: a vehicle "driving the other way" is a glare or a mis-joined track
       if (state.mode === "live" && wrongWay(cam.flow, r.dir)) { r.passed = false; continue; }
       r.speed = e.speed;
-      if (e.speed > state.limitMph * MPH) addViolation(r, "speeding", e.speed);
+      if (e.speed > speedingMph() * MPH) addViolation(r, "speeding", e.speed);
     } else if (e.type === "lane") {
       r.crossed = true;
       addViolation(r, "crossing");
@@ -577,12 +581,34 @@ function nnOff(why) {
   nnState = "off"; net = null;
   resetAnalysis(true);
 }
+/** True when WebGL is a software emulation (no GPU): the shader engine would crawl there. */
+function softwareGL() {
+  const gl = document.createElement("canvas").getContext("webgl2");
+  if (!gl) return true;
+  const info = gl.getExtension("WEBGL_debug_renderer_info");
+  const name = info ? gl.getParameter(info.UNMASKED_RENDERER_WEBGL) : "";
+  gl.getExtension("WEBGL_lose_context")?.loseContext();
+  return /swiftshader|llvmpipe|softpipe|software|basic render/i.test(name);
+}
+/*
+ * The network runs on the GPU (net.js, WebGL2 shaders) or, where WebGL is emulated in software or
+ * cannot run it, on the CPU (cpu.js, WebAssembly SIMD in workers). ?nnb=gpu or ?nnb=cpu chooses.
+ */
 function nnLoad() {
   nnState = "loading";
-  Promise.all([import("../nn/net.js"), fetch("media/models/yolox-tiny.json").then((r) => r.json()), fetch("media/models/yolox-tiny.bin").then((r) => r.arrayBuffer())])
-    .then(([{ createNet }, model, blob]) => {
-      if (nnState !== "loading") return;
-      net = createNet(model, blob);
+  const want = params.get("nnb") || (softwareGL() ? "cpu" : "gpu");
+  const cpu = () => import("../nn/cpu.js").then(({ createCpuNet }) => createCpuNet(model, blob));
+  let model, blob;
+  Promise.all([fetch("media/models/yolox-tiny.json").then((r) => r.json()), fetch("media/models/yolox-tiny.bin").then((r) => r.arrayBuffer())])
+    .then(([m, b]) => {
+      model = m; blob = b;
+      if (want === "cpu") return cpu();
+      return import("../nn/net.js").then(({ createNet }) => createNet(model, blob)).catch((e) => { dbg("GPU network failed: " + e.message); return cpu(); });
+    })
+    .then((n) => {
+      if (nnState !== "loading") { n.close?.(); return; }
+      net = n;
+      dbg(`network on the ${n.backend === "cpu" ? `CPU, ${n.threads} thread${n.threads > 1 ? "s" : ""}` : "GPU"}`);
       nnState = "probing";
     })
     .catch((e) => nnOff(e.message));
@@ -757,7 +783,7 @@ function drawOverlay() {
     const text = [`#${t.id}`, speed != null ? fmtSpeed(speed) : null, r.plate].filter(Boolean).join("  ");
     label(x, text, b.x0 - 1, b.y0 - 4, bad ? "rgba(255,77,106,.9)" : "rgba(5,6,10,.75)", bad ? "#fff" : col);
   }
-  label(x, `${fps.toFixed(0)} fps` + (nnTracking() && nnMs != null ? `  ·  NN ${nnMs.toFixed(0)} ms` + (liveStream() && nnHz != null ? ` ${nnHz.toFixed(0)}/s` : "") : "") + (real() && video && video.playbackRate < 0.99 ? `  ·  ${video.playbackRate.toFixed(2)}×` : ""), 12, oh - 14, "rgba(5,6,10,.6)", "#7cf9ff");
+  label(x, `${fps.toFixed(0)} fps` + (nnTracking() && nnMs != null ? `  ·  NN${net && net.backend === "cpu" ? " CPU" : ""} ${nnMs.toFixed(0)} ms` + (liveStream() && nnHz != null ? ` ${nnHz.toFixed(0)}/s` : "") : "") + (real() && video && video.playbackRate < 0.99 ? `  ·  ${video.playbackRate.toFixed(2)}×` : ""), 12, oh - 14, "rgba(5,6,10,.6)", "#7cf9ff");
 }
 
 /* ---------------- calibration handles (real footage) ---------------- */
