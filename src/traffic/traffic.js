@@ -166,12 +166,18 @@ function loadVideo(src, background = null, { loop = true, hlsStream = false } = 
   video = document.createElement("video");
   video.crossOrigin = "anonymous"; // live feeds and local recordings come from other origins; WebGL needs CORS
   Object.assign(video, { muted: true, loop, playsInline: true, preload: "auto" });
-  if (!hlsStream || video.canPlayType("application/vnd.apple.mpegurl")) video.src = src;
+  // Live streams go through hls.js wherever Media Source is available (iOS 17.1+ has Managed
+  // Media Source): Safari's own HLS player plays the feed but its frames often cannot be read
+  // into WebGL, so the page would show nothing. Native HLS is only the fallback.
+  if (!hlsStream) video.src = src;
   else {
     const v = video;
     import("../vendor/hls.light.min.mjs").then(({ default: Hls }) => {
       if (v !== video) return;
-      if (!Hls.isSupported()) return showError("liveError");
+      if (!Hls.isSupported()) {
+        if (v.canPlayType("application/vnd.apple.mpegurl")) { v.src = src; return; }
+        return showError("liveError");
+      }
       hls = new Hls({ liveSyncDurationCount: 2 });
       hls.on(Hls.Events.ERROR, (_, d) => { if (d.fatal) { live.ok = false; showError("liveError"); } });
       hls.loadSource(src);
