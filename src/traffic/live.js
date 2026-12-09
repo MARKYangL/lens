@@ -85,8 +85,13 @@ function edges(gray, w, h) {
 
 const SCALES = [0.87, 0.93, 1, 1.07, 1.15];
 const SHIFT_X = 8, SHIFT_Y = 6, MARGIN = 12;
-/** Below this best alignment score the frame is not the calibrated scene at all. */
-const MIN_MATCH = 0.3;
+/** Below this best alignment score nothing lines up at all. A night frame can score 0.27 at the
+ * right place, so this only catches frames with no structure in common. */
+const MIN_MATCH = 0.15;
+/** The best alignment must stand out from all the others tried by this many standard deviations: an
+ * unmoved camera peaks sharply where it is, day (7.5) or night (3.8); an unrelated scene peaks
+ * nowhere (2–2.6), wherever its best happens to fall. */
+const MIN_PEAK = 3;
 
 /**
  * Is `cur` (the live frame) the calibrated view `ref`? Both are w x h grayscale thumbnails.
@@ -94,8 +99,9 @@ const MIN_MATCH = 0.3;
  * a turned camera, this finds where the live frame lines up best with the reference over small
  * shifts and zooms: a camera that has not moved lines up best where it is, however dim, and one
  * that was panned, tilted or zoomed lines up best somewhere else. Moved if the best alignment is
- * not the identity (within 2 px, scale 1) or nothing lines up at all.
- * Returns { moved, score (at identity), best: { score, scale, dx, dy } }.
+ * not the identity (within 2 px, scale 1), or it is no clear peak among all the alignments tried, or
+ * nothing lines up at all.
+ * Returns { moved, score (at identity), best: { score, scale, dx, dy }, peak }.
  */
 export function viewCheck(ref, cur, w, h) {
   const a = edges(ref, w, h), b = edges(cur, w, h);
@@ -116,13 +122,15 @@ export function viewCheck(ref, cur, w, h) {
     return va > 0 && vb > 0 ? (sab - (sa * sb) / n) / Math.sqrt(va * vb) : 0;
   };
   const score = ncc(1, 0, 0);
-  let best = { score, scale: 1, dx: 0, dy: 0 };
+  let best = { score, scale: 1, dx: 0, dy: 0 }, n = 0, sum = 0, sum2 = 0;
   for (const s of SCALES) for (let dy = -SHIFT_Y; dy <= SHIFT_Y; dy += 2) for (let dx = -SHIFT_X; dx <= SHIFT_X; dx += 2) {
     const r = ncc(s, dx, dy);
+    n++; sum += r; sum2 += r * r;
     if (r > best.score) best = { score: r, scale: s, dx, dy };
   }
+  const mean = sum / n, sd = Math.sqrt(Math.max(1e-12, sum2 / n - mean * mean)), peak = (best.score - mean) / sd;
   const identity = best.scale === 1 && Math.abs(best.dx) <= 2 && Math.abs(best.dy) <= 2;
-  return { moved: !identity || best.score < MIN_MATCH, score, best };
+  return { moved: !identity || peak < MIN_PEAK || best.score < MIN_MATCH, score, best, peak };
 }
 
 /**

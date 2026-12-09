@@ -217,7 +217,7 @@ function dbg(msg) {
   }
   el.textContent += `${(performance.now() / 1000).toFixed(1)}s ${msg}\n`;
 }
-const BUILD = "2026-12-09l"; // shown in ?debug=1, to tell a cached script from the current one
+const BUILD = "2026-12-09m"; // shown in ?debug=1, to tell a cached script from the current one
 if (debugOn) queueMicrotask(() => dbg("build " + BUILD));
 const hostBox = document.createElement("div"); // keeps the video in the document: iOS will not decode a detached one
 hostBox.style.cssText = "position:fixed;width:1px;height:1px;opacity:0;pointer-events:none;overflow:hidden;left:0;top:0";

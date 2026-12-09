@@ -82,6 +82,13 @@ test("a change in lighting is not moved", () => {
   assert.equal(viewCheck(g, g.map((v) => v * 0.4 + 10), W, H).moved, false);
 });
 
+test("a picture of noise is moved, wherever its best alignment falls", () => {
+  const g = road();
+  let seed = 7;
+  const noise = g.map(() => { seed = (seed * 1103515245 + 12345) & 0x7fffffff; return (seed >> 8) & 255; });
+  assert.equal(viewCheck(g, noise, W, H).moved, true);
+});
+
 test("an unrelated view is moved", () => {
   const g = road(), other = warp(g, (x, y) => [W - x, H - y]);
   assert.equal(viewCheck(g, other, W, H).moved, true);
@@ -154,7 +161,7 @@ for (const c of parseCameras(registry).filter((c) => c.stream)) {
   const [rw, rh] = refSize(c);
   const ref = new Uint8Array(readFileSync(new URL("../" + c.reference, import.meta.url)));
   test(`${c.id}: later frames, day and night, are the calibrated view`, () => {
-    for (const k of ["later", "dark"]) if (existsSync(fx(k))) assert.equal(viewCheck(ref, gray(`${c.id}-${k}.gray`), rw, rh).moved, false, k);
+    for (const k of ["later", "dark", "night"]) if (existsSync(fx(k))) assert.equal(viewCheck(ref, gray(`${c.id}-${k}.gray`), rw, rh).moved, false, k);
   });
   test(`${c.id}: a panned or zoomed view is moved`, () => {
     for (const k of ["pan", "zoom"]) assert.equal(viewCheck(ref, gray(`${c.id}-${k}.gray`), rw, rh).moved, true, k);
