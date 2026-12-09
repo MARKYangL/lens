@@ -115,3 +115,20 @@ export function nextRate(rate, advanced, fps = 15) {
   if (a <= 1 && rate < 1) return Math.min(1, rate * 1.05);
   return rate;
 }
+
+/** Median brightness (0–255) below which a camera picture is taken to be at night. Daylight
+ * pictures of the calibrated cameras sit near 140, dusk with the lights on near 95. */
+export const NIGHT_MEDIAN = 118;
+
+/**
+ * True when a gray thumbnail is a night picture: its median brightness is low. At night the
+ * detector must not mistake light (headlight glow on the road) for vehicles.
+ * @param gray  Uint8Array of 8-bit gray pixels
+ */
+export function isNight(gray) {
+  const hist = new Uint32Array(256);
+  for (const v of gray) hist[v]++;
+  let seen = 0;
+  for (let v = 0; v < 256; v++) if ((seen += hist[v]) * 2 >= gray.length) return v < NIGHT_MEDIAN;
+  return false;
+}

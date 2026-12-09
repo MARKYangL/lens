@@ -3,7 +3,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import {
   components, iou, createTracker, fitSpeed, createAnalyzer, homography, applyHomography,
-  otsu, ncc, normalizeGlyph, recognize, readPlate, PLATE_PATTERN,
+  roadBlobs, stationary, otsu, ncc, normalizeGlyph, recognize, readPlate, PLATE_PATTERN,
 } from "../src/traffic/vision.js";
 import { project, groundZ, groundX, CAMERA, ZONE, DOUBLE_LINE_X, LANES } from "../src/traffic/scene.js";
 
@@ -226,4 +226,46 @@ test("syntax prior separates look-alikes: B in a letter slot, 8 in a digit slot"
 test("readPlate returns null when there is no plate", () => {
   const w = 200, h = 150, px = new Uint8ClampedArray(w * h * 4).fill(120);
   assert.equal(readPlate(px, w, h, templates()), null);
+});
+
+// road mapping for these tests: 1 camera pixel = 0.1 m across, row y = (100 - y) m along the road
+const flatRoad = (x, y) => [x * 0.1, 100 - y];
+
+test("roadBlobs drops a blob wider than one vehicle: two cars side by side merged into one", () => {
+  const car = { x0: 10, y0: 40, x1: 29, y1: 59, area: 400 };    // 2 m wide at its base
+  const merged = { x0: 100, y0: 40, x1: 179, y1: 59, area: 1600 }; // 8 m wide: two lanes
+  const out = roadBlobs([car, merged], flatRoad, 1, { maxWidth: 5.5, z: [-10, 80], x: [-50, 50] });
+  assert.deepEqual(out, [car]);
+});
+
+test("roadBlobs keeps only blobs standing near the speed zone and on the measured roadway", () => {
+  const near = { x0: 10, y0: 40, x1: 29, y1: 59, area: 400 };   // z = 40 m
+  const far = { x0: 10, y0: 0, x1: 29, y1: 9, area: 200 };      // z = 90 m: beyond the zone
+  const side = { x0: 900, y0: 40, x1: 919, y1: 59, area: 400 }; // X = 91 m: another roadway
+  const out = roadBlobs([near, far, side], flatRoad, 1, { maxWidth: 5.5, z: [-10, 80], x: [-50, 50] });
+  assert.deepEqual(out, [near]);
+});
+
+test("roadBlobs measures in camera pixels: mask boxes are scaled first", () => {
+  const b = { x0: 5, y0: 20, x1: 14, y1: 29, area: 100 }; // 10 mask px = 20 camera px = 2 m
+  assert.equal(roadBlobs([b], flatRoad, 2, { maxWidth: 1.5, z: [-100, 100], x: [-50, 50] }).length, 0);
+  assert.equal(roadBlobs([b], flatRoad, 2, { maxWidth: 2.5, z: [-100, 100], x: [-50, 50] }).length, 1);
+});
+
+test("stationary: a box that has not moved over many frames is not a vehicle", () => {
+  const still = { firstZ: 30, z: 30.2, samples: Array.from({ length: 12 }, (_, i) => ({ t: i / 15, z: 30 + (i % 3) * 0.1 })) };
+  const moving = { firstZ: 10, z: 21, samples: Array.from({ length: 12 }, (_, i) => ({ t: i / 15, z: 10 + i })) };
+  const young = { firstZ: 30, z: 30, samples: [{ t: 0, z: 30 }, { t: 0.07, z: 30 }] };
+  const stoppedAfterMoving = { firstZ: 5, z: 30, samples: Array.from({ length: 12 }, (_, i) => ({ t: i / 15, z: 30 })) };
+  assert.equal(stationary(still), true);
+  assert.equal(stationary(moving), false);
+  assert.equal(stationary(young), false);
+  assert.equal(stationary(stoppedAfterMoving), false);
+});
+
+test("roadBlobs drops a blob narrower than any vehicle: a lit lane marking", () => {
+  const marking = { x0: 50, y0: 30, x1: 52, y1: 59, area: 90 }; // 0.3 m wide
+  const bike = { x0: 10, y0: 40, x1: 18, y1: 59, area: 180 };   // 0.9 m wide
+  const out = roadBlobs([marking, bike], flatRoad, 1, { minWidth: 0.8, maxWidth: 5.5, z: [-10, 80], x: [-50, 50] });
+  assert.deepEqual(out, [bike]);
 });

@@ -6,9 +6,9 @@
  */
 import { createHighway, CAMERA, project, groundZ, groundX, ZONE, DOUBLE_LINE_X, LANE_W, MPH, PLATE_FONT } from "./scene.js";
 import { createDetector } from "./detector.js";
-import { components, createTracker, createAnalyzer, iou, readPlate, normalizeGlyph, homography, applyHomography, fitResidual, DIGITS, LETTERS } from "./vision.js";
+import { components, createTracker, createAnalyzer, iou, readPlate, normalizeGlyph, homography, applyHomography, fitResidual, roadBlobs, stationary, DIGITS, LETTERS } from "./vision.js";
 import { T_STRINGS } from "./strings.js";
-import { nextRate, parseCameras, viewCheck, refSize } from "./live.js";
+import { nextRate, parseCameras, viewCheck, isNight, refSize } from "./live.js";
 import { detectLang } from "../i18n.js";
 
 const $ = (s) => document.querySelector(s);
@@ -41,6 +41,10 @@ const CLIP = {
   limitMph: 65, // demo threshold: most traffic here flows above the posted limit
 };
 /** The calibration in use, and the one "Reset points" returns to (the clip's or the live camera's). */
+/** A blob wider than this many lanes at its base is several vehicles merged (or headlight glare). */
+const MAX_VEHICLE_LANES = 1.6;
+/** Narrower than this at its base (a motorbike is about 0.8 m) is a lit lane marking or a fragment. */
+const MIN_VEHICLE_M = 0.7;
 const cal = { points: null, cycles: 3, cycleM: US_CYCLE, laneM: US_LANE, roi: null, H: null, Hinv: null };
 let calBase = CLIP;
 function useCalibration(base) {
@@ -63,7 +67,7 @@ useCalibration(CLIP);
 // tests); the camera's calibration and moved check still apply.
 const videoParam = params.get("video");
 let cams = null, cam = null, camRef = null;
-const live = { seconds: 0, ok: false, nextCheck: 0, checked: false, moved: { value: false, reason: null, score: null, ever: false } };
+const live = { seconds: 0, ok: false, nextCheck: 0, checked: false, night: false, moved: { value: false, reason: null, score: null, ever: false } };
 async function loadCameras() {
   if (!cams) cams = parseCameras(await (await fetch("cameras.json")).json());
   return cams;
@@ -173,7 +177,7 @@ function dbg(msg) {
   }
   el.textContent += `${(performance.now() / 1000).toFixed(1)}s ${msg}\n`;
 }
-const BUILD = "2026-12-09c"; // shown in ?debug=1, to tell a cached script from the current one
+const BUILD = "2026-12-09d"; // shown in ?debug=1, to tell a cached script from the current one
 if (debugOn) queueMicrotask(() => dbg("build " + BUILD));
 const hostBox = document.createElement("div"); // keeps the video in the document: iOS will not decode a detached one
 hostBox.style.cssText = "position:fixed;width:1px;height:1px;opacity:0;pointer-events:none;overflow:hidden;left:0;top:0";
@@ -307,6 +311,7 @@ function checkView(v) {
     const d = x.getImageData(0, 0, rw, rh).data, g = new Uint8Array(rw * rh);
     for (let i = 0; i < g.length; i++) g[i] = (d[i * 4] * 77 + d[i * 4 + 1] * 150 + d[i * 4 + 2] * 29) >> 8;
     const c = viewCheck(camRef, g, rw, rh);
+    live.night = det.options.night = isNight(g); // headlight glow is light, not vehicles
     moved = { value: c.moved, reason: c.moved ? "scene" : null, score: c.score };
   } else return; // reference not loaded yet (or failed: then moved stays "reference"); check again on the next frame
   if (moved.value && !live.moved.value) resetAnalysis(true);
@@ -437,11 +442,14 @@ function analyse(t, source) {
   const minArea = state.mode === "sim" ? 40 : 12;
   let blobs = components(mask, det.maskWidth, det.maskHeight, minArea);
   if (real()) {
-    // region of interest: the blob must stand on the road plane (trees, poles and sky do not),
-    // and on the calibrated roadway where the camera says which lanes those are
-    blobs = blobs.filter((b) => {
-      const [X, z] = applyHomography(cal.H, ((b.x0 + b.x1 + 1) / 2) * det.scale, (b.y1 + 1) * det.scale);
-      return z > -30 && z < 150 && (!cal.roi || (X >= cal.roi.x[0] && X <= cal.roi.x[1]));
+    // only blobs that can be one vehicle near the speed zone, on the calibrated roadway
+    // (trees, poles, sky and other roads are not; merged cars and headlight glare are too wide)
+    const toRoad = (cx, cy) => applyHomography(cal.H, cx, cy);
+    blobs = roadBlobs(blobs, toRoad, det.scale, {
+      minWidth: MIN_VEHICLE_M,
+      maxWidth: MAX_VEHICLE_LANES * cal.laneM,
+      z: [cal.zone.start - 10, cal.zone.end + 25],
+      x: cal.roi && cal.roi.x ? cal.roi.x : [-Infinity, Infinity],
     });
   }
   const { tracks, ended } = tracker.update(blobs, t);
@@ -558,7 +566,7 @@ function drawOverlay() {
   for (const t of tracker.tracks) {
     if (t.missed || t.age < 3) continue;
     const s = analyzer.get(t.id), r = records.get(t.id);
-    if (!s || !r) continue;
+    if (!s || !r || stationary(s)) continue; // a patch of light or a leftover, not a vehicle
     const b = toCam(t.box);
     const bad = r.violations.length > 0 || (state.mode === "sim" && s.speed != null && s.speed > limit);
     const col = bad ? "#ff4d6a" : "#7cf9ff";
@@ -656,7 +664,7 @@ function updateVideoStats(t) {
 /** window.__traffic for a live camera: read by the collector, which keeps only these numbers. */
 function publishLive(t, measured = [...records.values()].filter((r) => r.speed != null)) {
   window.__traffic = {
-    mode: "live", cam: cam.id, time: t, mediaSeconds: live.seconds, streamOk: live.ok, moved: { ...live.moved },
+    mode: "live", cam: cam.id, time: t, mediaSeconds: live.seconds, streamOk: live.ok, moved: { ...live.moved }, night: live.night,
     stats: stats || { tracks: 0, measured: 0, meanSpeed: null, medianSpeed: null, towards: 0, away: 0, violations: 0 },
     vehicles: () => measured.map((r) => ({ id: r.id, speed: r.speed, dir: r.dir })),
     // a view check on the current frame, for the collector at the end of its window (a turn in

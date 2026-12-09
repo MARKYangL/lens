@@ -6,7 +6,8 @@
  *            ─► opening (erode, dilate): removes speckle        [m1, m0]
  *            ─► closing (dilate, erode): fills holes in a car  [m1, m0]
  *            ─► read back to the CPU as a binary mask
- * Options for real footage: shadow suppression and tolerance to 1-pixel camera shake.
+ * Options for real footage: shadow suppression, tolerance to 1-pixel camera shake, and at
+ * night, suppression of headlight glow on the road.
  *
  * The background is updated selectively: fast where the pixel looks like road,
  * very slowly where something is moving, so cars do not "burn in" while passing.
@@ -37,7 +38,7 @@ void main() {
 // difference to the background (minus shadows), then a 2×2 max-pool to half resolution
 const FOREGROUND = `
 uniform sampler2D uFrame, uBg;
-uniform float uThreshold, uShadow, uTolerance;
+uniform float uThreshold, uShadow, uTolerance, uNight;
 float L(ivec2 q) { return luma(T(uFrame, q).rgb); }
 float grad(ivec2 q) {
   float gx = L(q + ivec2(1, -1)) + 2.0 * L(q + ivec2(1, 0)) + L(q + ivec2(1, 1)) - L(q + ivec2(-1, -1)) - 2.0 * L(q + ivec2(-1, 0)) - L(q + ivec2(-1, 1));
@@ -65,6 +66,13 @@ float fg(ivec2 q) {
     float bluer = step(-0.005, cf.b - cb.b) * step(cf.r - cb.r, 0.005);
     float smooth_ = step(grad(q), 0.25);
     m *= 1.0 - darker * bluer * smooth_;
+  }
+  if (uNight > 0.5 && m > 0.0) {
+    // night: headlights and tail lights light up the road around every car, and the road
+    // darkens again when a car has passed. Light changes the brightness and colour of a smooth
+    // surface and leaves it smooth; a vehicle brings edges (outline, windows, lamps). So at
+    // night only changes with edges count. Without this, glow joins neighbouring cars into one blob.
+    m *= step(0.25, grad(q));
   }
   return m;
 }
@@ -103,7 +111,7 @@ void main() {
   o = vec4(c, 1.0);
 }`;
 
-export const DEFAULTS = { threshold: 0.09, fast: 0.05, slow: 0.002, shadows: false, jitter: false, close: 3 };
+export const DEFAULTS = { threshold: 0.09, fast: 0.05, slow: 0.002, shadows: false, jitter: false, night: false, close: 3 };
 
 export function createDetector(canvas, width, height) {
   const G = createGL(canvas);
@@ -145,7 +153,7 @@ export function createDetector(canvas, width, height) {
     initialised = true;
     frames++;
 
-    G.pass(FOREGROUND, m0, { uFrame: F.tex, uBg: bgA.tex }, { uThreshold: opts.threshold, uShadow: opts.shadows ? 1 : 0, uTolerance: opts.jitter ? 1 : 0 });
+    G.pass(FOREGROUND, m0, { uFrame: F.tex, uBg: bgA.tex }, { uThreshold: opts.threshold, uShadow: opts.shadows ? 1 : 0, uTolerance: opts.jitter ? 1 : 0, uNight: opts.night ? 1 : 0 });
     G.pass(MORPH, m1, { uTex: m0.tex }, { uRadius: 1, uMode: 0 });
     G.pass(MORPH, m0, { uTex: m1.tex }, { uRadius: 1, uMode: 1 });
     G.pass(MORPH, m1, { uTex: m0.tex }, { uRadius: opts.close, uMode: 1 });

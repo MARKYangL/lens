@@ -3,7 +3,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync, existsSync } from "node:fs";
-import { parseCameras, viewCheck, nextRate, refSize } from "../src/traffic/live.js";
+import { parseCameras, viewCheck, nextRate, refSize, isNight } from "../src/traffic/live.js";
 
 const valid = () => ({
   id: "d7-301", name: "I-105 at Sepulveda", route: "I-105", direction: "West", district: 7,
@@ -160,3 +160,11 @@ for (const c of parseCameras(registry).filter((c) => c.stream)) {
     for (const k of ["pan", "zoom"]) assert.equal(viewCheck(ref, gray(`${c.id}-${k}.gray`), rw, rh).moved, true, k);
   });
 }
+
+test("isNight: the same camera at dusk with lights on is night, in daylight it is not", () => {
+  const read = (f) => new Uint8Array(readFileSync(new URL(`./fixtures/cams/${f}.gray`, import.meta.url)));
+  assert.equal(isNight(read("d7-301-dark")), true);
+  assert.equal(isNight(read("d7-301-later")), false);
+  assert.equal(isNight(new Uint8Array(100).fill(20)), true);
+  assert.equal(isNight(new Uint8Array(100).fill(200)), false);
+});

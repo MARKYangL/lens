@@ -47,6 +47,39 @@ export function iou(a, b) {
   return inter / (area(a) + area(b) - inter || 1);
 }
 
+/**
+ * Keeps the blobs that can be one vehicle on the measured road. Its base (bottom row, where it
+ * touches the road) is mapped to metres: the base centre must stand inside `z` (along the road)
+ * and `x` (across it), and the base must be `minWidth` to `maxWidth` wide. A narrower blob is a
+ * lit lane marking or a fragment. A wider blob is two or more
+ * vehicles merged, typically side by side or joined by headlight glare at night, and its box
+ * would give a wrong position and speed, so it is dropped rather than tracked.
+ * @param toRoad  (cameraX, cameraY) → [X, Z] in metres
+ * @param scale   mask pixels → camera pixels
+ */
+export function roadBlobs(blobs, toRoad, scale, { minWidth = 0, maxWidth, z: [z0, z1], x: [xa, xb] }) {
+  return blobs.filter((b) => {
+    const bottom = (b.y1 + 1) * scale;
+    const [X, Z] = toRoad(((b.x0 + b.x1 + 1) / 2) * scale, bottom);
+    if (!(Z >= z0 && Z <= z1 && X >= xa && X <= xb)) return false;
+    const [left] = toRoad(b.x0 * scale, bottom), [right] = toRoad((b.x1 + 1) * scale, bottom);
+    const width = Math.abs(right - left);
+    return width >= minWidth && width <= maxWidth;
+  });
+}
+
+/**
+ * True for a track that has stayed in place (within 1 m) for its last 10 or more samples and
+ * never moved since it appeared: a patch of light or a leftover in the background, not traffic.
+ * A vehicle that drove and then stopped is still a vehicle.
+ * @param s  analyzer state: { samples: [{ t, z }], firstZ, z }
+ */
+export function stationary(s) {
+  if (!s || s.samples.length < 10) return false;
+  const zs = s.samples.map((p) => p.z);
+  return Math.max(...zs) - Math.min(...zs) < 1 && Math.abs(s.z - s.firstZ) < 1.5;
+}
+
 /* ================================================================ tracking */
 
 /**
