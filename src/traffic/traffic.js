@@ -160,29 +160,57 @@ function setOverlaySize(w, h) {
 /** Real footage: the bundled clip or a file. Plate reading stays off for real vehicles. */
 let loadToken = null; // the most recent request wins
 let hls = null;
+// ?debug=1: playback events on the page, for phones where there is no console to read
+const debugOn = params.get("debug") === "1";
+function dbg(msg) {
+  if (!debugOn) return;
+  let el = $("#debug");
+  if (!el) {
+    el = document.createElement("pre");
+    el.id = "debug";
+    el.style.cssText = "white-space:pre-wrap;font:11px ui-monospace,monospace;color:#9ba4b8;background:#0c0e16;border:1px solid #333;border-radius:10px;padding:8px;margin:8px 0;max-height:40vh;overflow:auto";
+    ($("#error") || document.body).after(el);
+  }
+  el.textContent += `${(performance.now() / 1000).toFixed(1)}s ${msg}\n`;
+}
+const hostBox = document.createElement("div"); // keeps the video in the document: iOS will not decode a detached one
+hostBox.style.cssText = "position:fixed;width:1px;height:1px;opacity:0;pointer-events:none;overflow:hidden;left:0;top:0";
+document.body.appendChild(hostBox);
+
 function loadVideo(src, background = null, { loop = true, hlsStream = false } = {}) {
-  if (video) { video.pause(); if (video.src.startsWith("blob:")) URL.revokeObjectURL(video.src); }
+  if (video) { video.pause(); if (video.src.startsWith("blob:")) URL.revokeObjectURL(video.src); video.remove(); }
   if (hls) { hls.destroy(); hls = null; }
   video = document.createElement("video");
   video.crossOrigin = "anonymous"; // live feeds and local recordings come from other origins; WebGL needs CORS
-  Object.assign(video, { muted: true, loop, playsInline: true, preload: "auto" });
+  Object.assign(video, { muted: true, loop, playsInline: true, preload: "auto", autoplay: true });
+  video.setAttribute("playsinline", "");
+  video.setAttribute("muted", "");
+  video.disableRemotePlayback = true; // Safari's Managed Media Source refuses to attach without it (or an AirPlay source)
+  hostBox.replaceChildren(video);
+  const v = video;
+  if (debugOn) for (const ev of ["loadstart", "loadedmetadata", "canplay", "playing", "waiting", "stalled", "error"]) v.addEventListener(ev, () => dbg(`video ${ev} ${v.videoWidth}x${v.videoHeight} t=${v.currentTime.toFixed(1)}${v.error ? " err=" + v.error.code + " " + (v.error.message || "") : ""}`));
+  // iOS loads nothing until play() is called, so ask for playback straight away (muted inline is allowed)
+  const kick = () => state.paused ? null : v.play().then(() => dbg("play() ok"), (e) => dbg("play() " + e.name + ": " + e.message));
   // Live streams go through hls.js wherever Media Source is available (iOS 17.1+ has Managed
   // Media Source): Safari's own HLS player plays the feed but its frames often cannot be read
   // into WebGL, so the page would show nothing. Native HLS is only the fallback.
-  if (!hlsStream) video.src = src;
+  if (!hlsStream) { v.src = src; kick(); }
   else {
-    const v = video;
     import("../vendor/hls.light.min.mjs").then(({ default: Hls }) => {
       if (v !== video) return;
+      dbg(`hls.js supported=${Hls.isSupported()} MSE=${"MediaSource" in window} MMS=${"ManagedMediaSource" in window} native=${v.canPlayType("application/vnd.apple.mpegurl") || "no"}`);
       if (!Hls.isSupported()) {
-        if (v.canPlayType("application/vnd.apple.mpegurl")) { v.src = src; return; }
+        if (v.canPlayType("application/vnd.apple.mpegurl")) { v.src = src; kick(); return; }
         return showError("liveError");
       }
       hls = new Hls({ liveSyncDurationCount: 2 });
-      hls.on(Hls.Events.ERROR, (_, d) => { if (d.fatal) { live.ok = false; showError("liveError"); } });
+      hls.on(Hls.Events.ERROR, (_, d) => { dbg(`hls error ${d.type} ${d.details}${d.fatal ? " FATAL" : ""}`); if (d.fatal) { live.ok = false; showError("liveError"); } });
+      hls.on(Hls.Events.MANIFEST_PARSED, () => { dbg("hls manifest parsed"); kick(); });
       hls.loadSource(src);
       hls.attachMedia(v);
-    });
+    }, (e) => { dbg("hls.js failed to load: " + e); showError("liveError"); });
+    // never a silent blank: no picture within 20 s is reported as offline
+    setTimeout(() => { if (v === video && !v.videoWidth) { dbg("no picture after 20 s"); showError("liveError"); } }, 20000);
   }
   video.addEventListener("loadedmetadata", () => {
     det.resize(video.videoWidth, video.videoHeight);
