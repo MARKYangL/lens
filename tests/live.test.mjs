@@ -2,14 +2,16 @@
 // that tells whether a pan-tilt-zoom camera has been moved away from its calibrated view.
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { parseCameras, signature, sceneMatch, nextRate } from "../src/traffic/live.js";
+import { readFileSync, existsSync } from "node:fs";
+import { parseCameras, signature, sceneMatch, nextRate, MOVED_THRESHOLD, refSize } from "../src/traffic/live.js";
 
 const valid = () => ({
   id: "d7-301", name: "I-105 at Sepulveda", route: "I-105", direction: "West", district: 7,
   stream: "https://wzmedia.dot.ca.gov/D7/CCTV-301.stream/playlist.m3u8",
   info: "https://cwwp2.dot.ca.gov/data/d7/cctv/cctvStatusD07.json",
   size: [1280, 720], points: [[1, 2], [3, 4], [5, 6], [7, 8]], cycles: 3, lanes: 4,
-  postedMph: 65, postedSource: "test", reference: "media/cams/d7-301.jpg",
+  dashCycleM: 14.6304, laneM: 3.6576,
+  postedMph: 65, postedSource: "test", reference: "media/cams/d7-301.gray",
 });
 
 test("parseCameras accepts a valid entry", () => {
@@ -112,3 +114,42 @@ test("nextRate slows a 50 fps clip only when it falls behind 15 frames a second"
   assert.equal(nextRate(1, 6, 50), 1);
   assert.equal(nextRate(1, 10, 50), 0.85);
 });
+
+test("parseCameras rejects a missing dash cycle", () => {
+  const c = valid(); delete c.dashCycleM;
+  assert.throws(() => parseCameras({ cameras: [c] }), /camera d7-301: dashCycleM/);
+});
+
+// the registry itself
+const registry = JSON.parse(readFileSync(new URL("../cameras.json", import.meta.url)));
+
+test("refSize keeps the camera's aspect at 160 px wide", () => {
+  assert.deepEqual(refSize(valid()), [160, 90]);
+  assert.deepEqual(refSize({ ...valid(), size: [640, 480] }), [160, 120]);
+});
+
+test("cameras.json is a valid registry with unique ids", () => {
+  const cams = parseCameras(registry);
+  assert.equal(new Set(cams.map((c) => c.id)).size, cams.length);
+  assert.ok(cams.some((c) => c.id === "test-i495" && c.stream === null));
+});
+
+test("every camera's reference thumbnail exists", () => {
+  for (const c of parseCameras(registry)) assert.ok(existsSync(new URL("../" + c.reference, import.meta.url)), c.reference);
+});
+
+// recorded frames of each live camera: a later frame (other light, other traffic) must still
+// match its reference, and the same frame panned 5% or zoomed 1.15x must not
+const gray = (f) => new Uint8Array(readFileSync(new URL("./fixtures/cams/" + f, import.meta.url)));
+for (const c of parseCameras(registry).filter((c) => c.stream)) {
+  const fx = (k) => new URL(`./fixtures/cams/${c.id}-${k}.gray`, import.meta.url);
+  if (!existsSync(fx("later"))) continue;
+  const [rw, rh] = refSize(c);
+  const ref = signature(new Uint8Array(readFileSync(new URL("../" + c.reference, import.meta.url))), rw, rh);
+  test(`${c.id}: a later frame matches its reference`, () => {
+    assert.ok(sceneMatch(ref, signature(gray(`${c.id}-later.gray`), rw, rh)) > MOVED_THRESHOLD);
+  });
+  test(`${c.id}: a panned or zoomed view does not`, () => {
+    for (const k of ["pan", "zoom"]) assert.ok(sceneMatch(ref, signature(gray(`${c.id}-${k}.gray`), rw, rh)) < MOVED_THRESHOLD, k);
+  });
+}

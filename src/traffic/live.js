@@ -2,7 +2,7 @@
 // whether a pan-tilt-zoom camera still points where it was calibrated.
 
 /** Below this match score against the reference frame the view counts as moved (see tests/live.test.mjs). */
-export const MOVED_THRESHOLD = 0.5;
+export const MOVED_THRESHOLD = 0.6;
 
 const isPoint = (p) => Array.isArray(p) && p.length === 2 && p.every(Number.isFinite);
 const CHECKS = {
@@ -16,8 +16,13 @@ const CHECKS = {
   cycles: (v) => Number.isInteger(v) && v > 0,
   lanes: (v) => Number.isInteger(v) && v > 0,
   postedMph: (v) => Number.isFinite(v) && v > 0,
+  dashCycleM: (v) => Number.isFinite(v) && v > 0, // 12.192 m federal (10 ft + 30 ft), 14.6304 m California (12 ft + 36 ft)
+  laneM: (v) => Number.isFinite(v) && v > 0,
   reference: (v) => typeof v === "string" && v.length > 0,
 };
+
+/** Size of a camera's reference thumbnail: 160 px wide, the camera's aspect. Stored as raw 8-bit gray. */
+export const refSize = (cam) => [160, Math.round((160 * cam.size[1]) / cam.size[0])];
 
 /** Validates the registry ({ cameras: [...] }) and returns its cameras. */
 export function parseCameras(json) {

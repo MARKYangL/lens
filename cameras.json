@@ -1,0 +1,45 @@
+{
+  "source": "Caltrans CWWP2, https://cwwp2.dot.ca.gov (conditions of use: https://dot.ca.gov/conditions-of-use)",
+  "note": "points: four image points that map to road (0,0), (laneM,0), (laneM,L), (0,L) with L = cycles x dashCycleM, fitted to every dash end on two adjacent lane lines. roi.x: lateral range in metres from the first lane line. reference: 160 px wide raw 8-bit gray of a car-free median frame, used only to notice that the camera has been moved.",
+  "cameras": [
+    {
+      "id": "d7-301",
+      "name": "I-105 at Sepulveda Blvd",
+      "route": "I-105",
+      "direction": "West",
+      "district": 7,
+      "place": "Los Angeles",
+      "stream": "https://wzmedia.dot.ca.gov/D7/CCTV-301.stream/playlist.m3u8",
+      "info": "https://cwwp2.dot.ca.gov/data/d7/cctv/cctvStatusD07.json",
+      "size": [1280, 720],
+      "points": [[1033.7, 663.1], [1211.3, 687.6], [1041.0, 499.2], [916.0, 485.8]],
+      "cycles": 4,
+      "dashCycleM": 14.6304,
+      "laneM": 3.6576,
+      "lanes": 5,
+      "roi": { "x": [-4.5, 16] },
+      "postedMph": 65,
+      "postedSource": "California freeway maximum (Vehicle Code 22349); the 55 sign in view is the towing limit",
+      "reference": "media/cams/d7-301.gray"
+    },
+    {
+      "id": "test-i495",
+      "name": "I-495 Capital Beltway (bundled test clip)",
+      "route": "I-495",
+      "direction": "Both",
+      "district": 0,
+      "place": "Virginia",
+      "stream": null,
+      "info": "media/CREDITS.md",
+      "size": [960, 540],
+      "points": [[620, 482], [727.5, 481], [540.5, 347], [487.5, 347]],
+      "cycles": 3,
+      "dashCycleM": 12.192,
+      "laneM": 3.6576,
+      "lanes": 4,
+      "postedMph": 55,
+      "postedSource": "posted limit on this stretch of the Capital Beltway",
+      "reference": "media/cams/test-i495.gray"
+    }
+  ]
+}
