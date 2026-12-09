@@ -42,9 +42,13 @@ const CLIP = {
 };
 /** The calibration in use, and the one "Reset points" returns to (the clip's or the live camera's). */
 /** A blob wider than this many lanes at its base is several vehicles merged (or headlight glare). */
-const MAX_VEHICLE_LANES = 1.6;
+const MAX_VEHICLE_LANES = 1.25;
+/** A blob taller than this many times its width is a column of vehicles in one lane. */
+const MAX_VEHICLE_ASPECT = 1.6;
 /** Narrower than this at its base (a motorbike is about 0.8 m) is a lit lane marking or a fragment. */
 const MIN_VEHICLE_M = 0.7;
+/** Vehicles are boxed up to this far along the road (metres); beyond it they are a few pixels. */
+const FAR_M = 250;
 const cal = { points: null, cycles: 3, cycleM: US_CYCLE, laneM: US_LANE, roi: null, H: null, Hinv: null };
 let calBase = CLIP;
 function useCalibration(base) {
@@ -177,7 +181,7 @@ function dbg(msg) {
   }
   el.textContent += `${(performance.now() / 1000).toFixed(1)}s ${msg}\n`;
 }
-const BUILD = "2026-12-09d"; // shown in ?debug=1, to tell a cached script from the current one
+const BUILD = "2026-12-09e"; // shown in ?debug=1, to tell a cached script from the current one
 if (debugOn) queueMicrotask(() => dbg("build " + BUILD));
 const hostBox = document.createElement("div"); // keeps the video in the document: iOS will not decode a detached one
 hostBox.style.cssText = "position:fixed;width:1px;height:1px;opacity:0;pointer-events:none;overflow:hidden;left:0;top:0";
@@ -442,13 +446,14 @@ function analyse(t, source) {
   const minArea = state.mode === "sim" ? 40 : 12;
   let blobs = components(mask, det.maskWidth, det.maskHeight, minArea);
   if (real()) {
-    // only blobs that can be one vehicle near the speed zone, on the calibrated roadway
+    // only blobs that can be one vehicle on the calibrated roadway
     // (trees, poles, sky and other roads are not; merged cars and headlight glare are too wide)
     const toRoad = (cx, cy) => applyHomography(cal.H, cx, cy);
     blobs = roadBlobs(blobs, toRoad, det.scale, {
       minWidth: MIN_VEHICLE_M,
       maxWidth: MAX_VEHICLE_LANES * cal.laneM,
-      z: [cal.zone.start - 10, cal.zone.end + 25],
+      maxAspect: MAX_VEHICLE_ASPECT,
+      z: [-30, FAR_M], // the whole stretch of road the camera sees, not just the speed zone
       x: cal.roi && cal.roi.x ? cal.roi.x : [-Infinity, Infinity],
     });
   }
@@ -552,7 +557,9 @@ function drawOverlay() {
   x.lineWidth = 2 * Math.max(0.75, k);
   x.font = `600 ${Math.round(15 * Math.max(0.8, k))}px 'JetBrains Mono', monospace`;
   x.textBaseline = "alphabetic";
-  if (state.mode === "sim") drawZoneSim(x); else drawZoneVideo(x, Math.max(0.8, k));
+  // a live camera's calibration is fixed (cameras.json): no zone lines or handles over the picture.
+  // A clip is calibrated by hand, so it shows the zone and the draggable points.
+  if (state.mode === "sim") drawZoneSim(x); else if (state.mode === "video") drawZoneVideo(x, Math.max(0.8, k));
   if (state.mode === "live" && live.moved.value) {
     label(x, tr(live.moved.reason === "size" ? "camSize" : "camMoved"), 16, 40 * k + 10, "rgba(255,77,106,.9)", "#fff");
     return;

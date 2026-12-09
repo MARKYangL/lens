@@ -269,3 +269,10 @@ test("roadBlobs drops a blob narrower than any vehicle: a lit lane marking", () 
   const out = roadBlobs([marking, bike], flatRoad, 1, { minWidth: 0.8, maxWidth: 5.5, z: [-10, 80], x: [-50, 50] });
   assert.deepEqual(out, [bike]);
 });
+
+test("roadBlobs drops a blob much taller than wide: cars one behind the other merged into a column", () => {
+  const car = { x0: 10, y0: 40, x1: 29, y1: 59, area: 400 };    // 20 × 20 px
+  const column = { x0: 60, y0: 0, x1: 79, y1: 59, area: 1200 }; // 20 × 60 px: three cars in a row
+  const out = roadBlobs([car, column], flatRoad, 1, { maxWidth: 5.5, maxAspect: 1.6, z: [-100, 100], x: [-50, 50] });
+  assert.deepEqual(out, [car]);
+});
