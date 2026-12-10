@@ -14,7 +14,7 @@ English | [简体中文](README.zh-CN.md)
 - **CPU vs GPU benchmark** on the current frame, with an automatic check that both produce the same pixels.
 - **Live histogram and HUD:** FPS, GPU time (where the browser exposes timer queries), resolution and pass count.
 - **Shareable pipelines.** The whole filter stack lives in the URL, e.g. [`#sobel(strength=2.2,color=1)|thermal`](https://markyangl.github.io/lens/#sobel(strength=2.2,color=1)|thermal).
-- **Zero dependencies and no build step.** Plain ES modules, about 3,300 lines of JavaScript. (The one compiled piece, the network's WebAssembly kernels, is committed with its C source and build script.) (The live-camera page lazy-loads a vendored copy of hls.js, only in browsers without native HLS.)
+- **Zero dependencies and no build step.** Plain ES modules, about 4,300 lines of JavaScript. The one compiled piece, the network's WebAssembly kernels, is committed with its C source and build script. The live-camera page lazy-loads a vendored copy of hls.js, and only in browsers without native HLS.
 - **Private by design.** Frames never leave the device.
 
 ## Filters
