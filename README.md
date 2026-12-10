@@ -1,5 +1,7 @@
 # Lens
 
+English | [简体中文](README.zh-CN.md)
+
 **Real-time GPU image processing in the browser.** Point it at your camera, an image or a video and stack filters: edge detection, oil paint, cartoon, thermal, halftone and more. A second page turns the same engine into a **roadside traffic camera** that tracks vehicles, measures their speed and reads licence plates. Everything runs locally on the GPU through WebGL2.
 
 **Live demo: https://markyangl.github.io/lens/** · **Traffic camera: https://markyangl.github.io/lens/traffic.html**
@@ -57,7 +59,7 @@ connected components ─► IoU tracker ─► calibration: distance, speed, lan
 
 ### Real footage
 
-The bundled clip is 30 s of I-495 near Bethesda, Maryland, filmed from the Bradley Blvd overpass. Getting from a simulator to real video took four extra pieces:
+The bundled clip is 30 s of I-495 near Bethesda, Maryland, filmed from the Bradley Blvd overpass. Getting from a simulator to real video took several extra pieces:
 
 - **Stabilisation (offline).** The clip was shot handheld and drifts by about 28 px over 30 s, enough to make every lane marking look like motion. It was stabilised with ffmpeg's vid.stab in tripod mode (every frame locked to the first) and cropped. Phase correlation on the static top of the frame confirms that the remaining drift is under 1 px.
 - **Calibration from lane markings.** There is no focal length or mounting height to work from, so the road is calibrated the way a deployed camera is. Four points are marked on the starts of dashes on two adjacent lane lines, three dash cycles apart. US standard markings make that a 12 ft × 120 ft rectangle (3.66 m × 36.58 m), and a homography maps every pixel on the road to metres. The four points were measured on a car-free median frame. A cross-ratio check confirms that the dashes are consecutive. Two dash pairs that were not used for the fit land within 0.1–0.2 m of where they should be.
@@ -67,7 +69,7 @@ The bundled clip is 30 s of I-495 near Bethesda, Maryland, filmed from the Bradl
 - **More than one road.** A camera can list other roads in view (`roads` in `cameras.json`), each calibrated like the main one; their vehicles are boxed and timed on screen, and only the main road feeds the statistics. None is listed at present: the elevated ramp beside I-105 / Sepulveda was tried and dropped, because its oncoming headlights at night gave more wrong boxes than right ones. A one-way main road (`flow`) rejects any vehicle measured going the other way.
 - **Rejecting bad tracks.** A real vehicle's distance over time is a straight line. When boxes merge or split, the line breaks. A speed is reported only when the zone samples fit a line with an RMS error under 1 m. Live labels follow the same rule.
 
-There is no ground truth for real traffic, so these speeds are estimates. In one pass of the clip, 46 vehicles were measured in both directions with a median of 65 mph. That is plausible: the posted limit is 55 mph and traffic flows above it. The e2e test checks that the median falls between 45 and 80 mph. Cars in adjacent lanes sometimes merge into one box; the residual test keeps those out of the measurements, but it is a real limit of background subtraction. A trained detector would be the next step. The plate reader is never run on real vehicles.
+There is no ground truth for real traffic, so these speeds are estimates. In one pass of the clip, 46 vehicles were measured in both directions with a median of 65 mph. That is plausible: the posted limit is 55 mph and traffic flows above it. The e2e test checks that the median falls between 45 and 80 mph. Cars in adjacent lanes sometimes merge into one box; the residual test keeps those out of the measurements, but it is a real limit of background subtraction, and the reason real footage now uses the [neural network detector](#neural-network-detector). The plate reader is never run on real vehicles.
 
 Video frames are processed as they are decoded. If the GPU cannot keep up with about 15 frames a second of video, the playback rate drops instead of frames being skipped (counted with `requestVideoFrameCallback`'s presented frames, so 15, 25 and 50 fps cameras all work). Time stamps come from the media clock, so speeds stay correct at any rate.
 
