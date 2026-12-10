@@ -2,7 +2,7 @@
 // and the traffic on it, checked on synthetic pictures and tracks from a known camera.
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { vanishingPoint, ridgeResponse, laneRays } from "../src/traffic/autocal.js";
+import { vanishingPoint, ridgeResponse, laneRays, dashScale } from "../src/traffic/autocal.js";
 
 /** Deterministic random numbers, so a failing case can be replayed. */
 const rng = (seed) => () => ((seed = (seed * 1103515245 + 12345) & 0x7fffffff) / 0x7fffffff);
@@ -79,4 +79,30 @@ test("lane rays when the vanishing point is inside the picture", () => {
 test("an empty road has no lane rays", () => {
   const W = 1280, H = 720;
   assert.deepEqual(laneRays(ridgeResponse(renderRoad({ lines: [] }), W, H), W, H, { x: 640, y: -60 }), []);
+});
+
+// On a road line at lateral X, a point at road distance Z lies at image distance
+// s = f·√(X² + h²) / Z from the vanishing point: k = f·√(X² + h²).
+test("the scale along a dashed line", () => {
+  const W = 1280, H = 720, rays = laneRays(ridgeResponse(renderRoad({ lines: SIM_LINES }), W, H), W, H, { x: 640, y: -60 });
+  const dashed = rays.find((r) => r.dashed), k = 1500 * Math.hypot(1.85, 5);
+  const d = dashScale(dashed.profile, dashed.s0, 12);
+  assert.ok(d, "found");
+  assert.ok(Math.abs(d.k / k - 1) < 0.02, `k ${d.k.toFixed(0)} vs ${k.toFixed(0)}`);
+});
+
+test("the scale along a California dashed line, vanishing point in the picture", () => {
+  const W = 1280, H = 720, cam = { y0: 120, f: 1100, h: 9 };
+  const lines = [{ X: -3.66 }, { X: 0, dash: [3.66, 14.63] }, { X: 3.66, dash: [3.66, 14.63] }, { X: 7.32 }];
+  const rays = laneRays(ridgeResponse(renderRoad({ ...cam, lines }), W, H), W, H, { x: 640, y: 120 });
+  const r = rays[2], d = dashScale(r.profile, r.s0, 14.63), k = 1100 * Math.hypot(3.66, 9);
+  assert.ok(d && Math.abs(d.k / k - 1) < 0.02, `k ${d && d.k.toFixed(0)} vs ${k.toFixed(0)}`);
+});
+
+test("a solid line or noise has no dash scale", () => {
+  const W = 1280, H = 720, rays = laneRays(ridgeResponse(renderRoad({ lines: SIM_LINES }), W, H), W, H, { x: 640, y: -60 });
+  const solid = rays[0];
+  assert.equal(dashScale(solid.profile, solid.s0, 12), null);
+  const r = rng(5), noise = Float32Array.from({ length: 800 }, () => r() * 50);
+  assert.equal(dashScale(noise, 60, 12), null);
 });

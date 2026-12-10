@@ -126,3 +126,57 @@ export function laneRays(ridge, w, h, vp, { region = [-0.25 * w, 1.25 * w], minS
     return { profile, s0, dashed: frac > 0.1 && frac < 0.7 };
   }
 }
+
+/**
+ * The scale k of a dashed line (road distance Z = k / s, with s the image distance from the
+ * vanishing point). Resampled at u = 1 / s, which is proportional to Z, the dashes repeat
+ * exactly; the repeat period in u is cycleM / k.
+ * @param profile  ridge response along the ray at 1 px steps of s, starting at s0
+ * @returns {{k, quality}} or null when no clear repeat is found (a solid line, noise)
+ */
+export function dashScale(profile, s0, cycleM, { samples = 4096, minQuality = 0.3 } = {}) {
+  const s1 = s0 + profile.length - 1;
+  if (profile.length < 50 || s0 < 1) return null;
+  const at = (s) => { const i = s - s0, j = Math.min(profile.length - 2, Math.max(0, i | 0)), f = Math.min(1, Math.max(0, i - j)); return profile[j] * (1 - f) + profile[j + 1] * f; };
+  // the far end, where dashes shrink to a pixel, carries no period: stop where a step of u
+  // covers more than 2 px of s
+  const uMin = 1 / s1, uMax = 1 / s0, du = (uMax - uMin) / samples;
+  const v = new Float64Array(samples);
+  let n = 0;
+  for (let i = 0; i < samples; i++) {
+    const u = uMin + i * du, s = 1 / u;
+    if (s - 1 / (u + du) > 2) break;
+    v[n++] = at(s);
+  }
+  if (n < 256) return null;
+  let mean = 0;
+  for (let i = 0; i < n; i++) mean += v[i];
+  mean /= n;
+  let e = 0;
+  for (let i = 0; i < n; i++) { v[i] -= mean; e += v[i] * v[i]; }
+  if (e < 1e-6) return null;
+  const maxLag = n >> 1, ac = new Float64Array(maxLag);
+  for (let L = 1; L < maxLag; L++) {
+    let c = 0;
+    for (let i = 0; i + L < n; i++) c += v[i] * v[i + L];
+    ac[L] = c / e * (n / (n - L)); // unbiased: longer lags overlap less
+  }
+  // local maxima after the autocorrelation first dips below zero
+  let L0 = 1;
+  while (L0 < maxLag - 1 && ac[L0] > 0) L0++;
+  const peaks = [];
+  for (let L = L0 + 1; L < maxLag - 1; L++) if (ac[L] > ac[L - 1] && ac[L] >= ac[L + 1] && ac[L] > minQuality) peaks.push(L);
+  if (!peaks.length) return null;
+  const best = Math.max(...peaks.map((L) => ac[L]));
+  const first = peaks.find((L) => ac[L] >= 0.8 * best);
+  const refine = (L) => { const d = ac[L - 1] - 2 * ac[L] + ac[L + 1]; return L + (d < 0 ? (0.5 * (ac[L - 1] - ac[L + 1])) / d : 0); };
+  // the period from the furthest clean multiple of the first repeat: m periods measured at once
+  let period = refine(first);
+  for (let m = 2; m * first < maxLag - 1; m++) {
+    let L = Math.round(m * period), lo = Math.max(1, L - 3);
+    for (let j = lo; j <= Math.min(maxLag - 2, L + 3); j++) if (ac[j] > ac[L]) L = j;
+    if (ac[L] < 0.6 * ac[first]) break;
+    period = refine(L) / m;
+  }
+  return { k: cycleM / (period * du), quality: ac[first] };
+}
