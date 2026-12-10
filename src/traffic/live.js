@@ -148,6 +148,22 @@ export function nextRate(rate, advanced, fps = 15) {
   return rate;
 }
 
+/** Brightness spread (standard deviation, 0–255) below which a picture is blank. */
+export const BLANK_SPREAD = 3;
+
+/**
+ * True when a gray thumbnail is blank (one flat level, black or not). That is what a browser
+ * returns when it plays the video but will not let the page read its pixels: the view cannot be
+ * checked, which is not the same as a camera turned away. Even a dark night road has lights.
+ * @param gray  Uint8Array of 8-bit gray pixels
+ */
+export function blankFrame(gray) {
+  let sum = 0, sq = 0;
+  for (const v of gray) { sum += v; sq += v * v; }
+  const mean = sum / gray.length;
+  return Math.sqrt(Math.max(0, sq / gray.length - mean * mean)) < BLANK_SPREAD;
+}
+
 /** Median brightness (0–255) below which a camera picture is taken to be at night. Daylight
  * pictures of the calibrated cameras sit near 140, dusk with the lights on near 95. */
 export const NIGHT_MEDIAN = 118;

@@ -3,7 +3,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync, existsSync } from "node:fs";
-import { parseCameras, viewCheck, nextRate, refSize, isNight, wrongWay } from "../src/traffic/live.js";
+import { parseCameras, viewCheck, nextRate, refSize, isNight, wrongWay, blankFrame } from "../src/traffic/live.js";
 
 const valid = () => ({
   id: "d7-301", name: "I-105 at Sepulveda", route: "I-105", direction: "West", district: 7,
@@ -200,4 +200,24 @@ test("wrongWay: on a one-way road a vehicle measured going the other way is an e
   assert.equal(wrongWay("away", -1), true);
   assert.equal(wrongWay("towards", 1), true);
   assert.equal(wrongWay(undefined, -1), false); // both ways allowed
+});
+
+// A browser that cannot read the video's pixels hands the view check a blank (uniform) picture.
+// That must be reported as unreadable, never as a camera that was turned away.
+test("an all-black picture is blank", () => {
+  assert.equal(blankFrame(new Uint8Array(W * H)), true);
+});
+
+test("a uniform gray picture is blank", () => {
+  assert.equal(blankFrame(new Uint8Array(W * H).fill(128)), true);
+});
+
+test("a road picture is not blank", () => {
+  assert.equal(blankFrame(Uint8Array.from(road())), false);
+});
+
+test("a dark night picture with a few lights is not blank", () => {
+  const g = new Uint8Array(W * H).fill(12);
+  for (let i = 0; i < g.length; i += 97) g[i] = 230;
+  assert.equal(blankFrame(g), false);
 });

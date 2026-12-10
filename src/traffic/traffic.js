@@ -8,7 +8,7 @@ import { createHighway, CAMERA, project, groundZ, groundX, ZONE, DOUBLE_LINE_X, 
 import { createDetector } from "./detector.js";
 import { components, createTracker, createAnalyzer, iou, readPlate, normalizeGlyph, homography, applyHomography, fitResidual, roadBlobs, stationary, splitTall, DIGITS, LETTERS } from "./vision.js";
 import { T_STRINGS } from "./strings.js";
-import { nextRate, parseCameras, viewCheck, isNight, wrongWay, refSize } from "./live.js";
+import { nextRate, parseCameras, viewCheck, blankFrame, isNight, wrongWay, refSize } from "./live.js";
 import { detectLang } from "../i18n.js";
 
 const $ = (s) => document.querySelector(s);
@@ -87,7 +87,7 @@ function useExtraRoads(defs = []) {
 // tests); the camera's calibration and moved check still apply.
 const videoParam = params.get("video");
 let cams = null, cam = null, camRef = null;
-const live = { seconds: 0, ok: false, nextCheck: 0, checked: false, night: false, moved: { value: false, reason: null, score: null, ever: false } };
+const live = { seconds: 0, shown: 0, ok: false, nextCheck: 0, checked: false, night: false, moved: { value: false, reason: null, score: null, ever: false } };
 async function loadCameras() {
   if (!cams) cams = parseCameras(await (await fetch("cameras.json")).json());
   return cams;
@@ -217,7 +217,7 @@ function dbg(msg) {
   }
   el.textContent += `${(performance.now() / 1000).toFixed(1)}s ${msg}\n`;
 }
-const BUILD = "2026-12-10a"; // shown in ?debug=1, to tell a cached script from the current one
+const BUILD = "2026-12-10b"; // shown in ?debug=1, to tell a cached script from the current one
 if (debugOn) queueMicrotask(() => dbg("build " + BUILD));
 const hostBox = document.createElement("div"); // keeps the video in the document: iOS will not decode a detached one
 hostBox.style.cssText = "position:fixed;width:1px;height:1px;opacity:0;pointer-events:none;overflow:hidden;left:0;top:0";
@@ -322,7 +322,7 @@ async function startLive(id) {
   state.limitMph = cam.postedMph; // the slider shows the posted limit; speeding is OVER_LIMIT_MPH above it
   $("#limit").value = Math.min(85, Math.max(50, state.limitMph));
   showLimit();
-  live.seconds = 0; live.ok = false; live.nextCheck = 0;
+  live.seconds = 0; live.shown = 0; live.ok = false; live.nextCheck = 0;
   live.moved = { value: false, reason: null, score: null, ever: false };
   live.checked = false; // nothing is measured until the first view check has passed
   const [rw, rh] = refSize(cam);
@@ -338,6 +338,10 @@ async function startLive(id) {
   else showError("liveError");
 }
 
+/** The notice shown while a live camera is not measured: each reason says what actually happened. */
+const NOTICE = { size: "camSize", reference: "camRef", blank: "camBlank", scene: "camMoved" };
+const notice = () => (live.moved.value ? NOTICE[live.moved.reason] || "camMoved" : null);
+
 /** Has the pan-tilt-zoom camera been turned away from its calibrated view? Wrong size counts too. */
 const thumb = document.createElement("canvas");
 function checkView(v) {
@@ -352,9 +356,12 @@ function checkView(v) {
     x.drawImage(v, 0, 0, rw, rh);
     const d = x.getImageData(0, 0, rw, rh).data, g = new Uint8Array(rw * rh);
     for (let i = 0; i < g.length; i++) g[i] = (d[i * 4] * 77 + d[i * 4 + 1] * 150 + d[i * 4 + 2] * 29) >> 8;
-    const c = viewCheck(camRef, g, rw, rh);
-    live.night = det.options.night = isNight(g); // headlight glow is light, not vehicles
-    moved = { value: c.moved, reason: c.moved ? "scene" : null, score: c.score };
+    if (blankFrame(g)) moved = { value: true, reason: "blank", score: null }; // the browser hides the pixels: nothing to check
+    else {
+      const c = viewCheck(camRef, g, rw, rh);
+      live.night = det.options.night = isNight(g); // headlight glow is light, not vehicles
+      moved = { value: c.moved, reason: c.moved ? "scene" : null, score: c.score };
+    }
   } else return; // reference not loaded yet (or failed: then moved stays "reference"); check again on the next frame
   if (moved.value && !live.moved.value) resetAnalysis(true);
   live.moved = { ...moved, ever: live.moved.ever || moved.value };
@@ -480,7 +487,13 @@ function onVideoFrame(v, t, presented) {
   else if (lastMedia != null && !liveStream() && !(real() && nnState !== "off")) setRate(nextRate(v.playbackRate, adv, srcFps));
   lastMedia = t;
   lastPresented = presented;
-  if (state.mode === "live" && (live.moved.value || !live.checked)) { publishLive(t); return; } // not (yet) the calibrated view: measure nothing
+  if (state.mode === "live" && (live.moved.value || !live.checked)) {
+    // not (yet) the calibrated view: measure nothing, but keep showing the picture so a viewer can see why
+    det.show(v);
+    live.shown = t;
+    publishLive(t);
+    return;
+  }
   const now = performance.now();
   if (lastProc != null) fps = fps * 0.9 + (1000 / Math.max(1, now - lastProc)) * 0.1;
   lastProc = now;
@@ -752,7 +765,7 @@ function drawOverlay() {
   // A clip is calibrated by hand, so it shows the zone and the draggable points.
   if (state.mode === "sim") drawZoneSim(x); else if (state.mode === "video") drawZoneVideo(x, Math.max(0.8, k));
   if (state.mode === "live" && live.moved.value) {
-    label(x, tr(live.moved.reason === "size" ? "camSize" : "camMoved"), 16, 40 * k + 10, "rgba(255,59,48,.92)", "#fff");
+    label(x, tr(notice()), 16, 40 * k + 10, "rgba(255,59,48,.92)", "#fff");
     return;
   }
   x.lineWidth = 2 * Math.max(0.75, k);
@@ -867,7 +880,7 @@ function updateVideoStats(t) {
 /** window.__traffic for a live camera: read by the collector, which keeps only these numbers. */
 function publishLive(t, measured = [...records.values()].filter((r) => r.speed != null)) {
   window.__traffic = {
-    mode: "live", cam: cam.id, detector: detectorName(), time: t, mediaSeconds: live.seconds, streamOk: live.ok, moved: { ...live.moved }, night: live.night,
+    mode: "live", cam: cam.id, detector: detectorName(), time: t, mediaSeconds: live.seconds, streamOk: live.ok, moved: { ...live.moved }, notice: notice(), shown: live.shown, night: live.night,
     stats: stats || { tracks: 0, measured: 0, meanSpeed: null, medianSpeed: null, towards: 0, away: 0, violations: 0 },
     vehicles: () => measured.map((r) => ({ id: r.id, speed: r.speed, dir: r.dir })),
     // a view check on the current frame, for the collector at the end of its window (a turn in
