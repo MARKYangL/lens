@@ -145,6 +145,21 @@ const bl = await blank.evaluate(() => window.__traffic);
 check(bl.moved.reason === "blank" && bl.notice === "camBlank" && bl.stats.measured === 0 && bl.mediaSeconds === 0, `an unreadable picture is reported as such and measures nothing (${bl.moved.reason}, ${bl.notice})`);
 await blank.close();
 
+// a decoder that is still warming up hands over a few black frames first: the check must try
+// again within seconds, not wait the usual 30 s, and then measure as normal
+errors.length = 0;
+const warm = await browser.newPage();
+await warm.addInitScript(() => {
+  let left = 2;
+  const get = CanvasRenderingContext2D.prototype.getImageData;
+  CanvasRenderingContext2D.prototype.getImageData = function (...a) { const d = get.apply(this, a); if (this.canvas.width === 160 && left > 0) { left--; d.data.fill(0); } return d; };
+});
+await warm.goto(`${BASE}/traffic.html?src=live&cam=test-i495&video=media/i495.webm&lang=en`);
+await warm.waitForFunction(() => window.__traffic && window.__traffic.mode === "live" && window.__traffic.moved.value === false && window.__traffic.mediaSeconds > 0.5, null, { timeout: 120000, polling: 250 });
+const wm = await warm.evaluate(() => window.__traffic);
+check(wm.moved.ever && wm.time < 15, `black frames while the decoder warms up are re-checked within seconds: measuring from ${wm.time.toFixed(1)} s (was 30+ s)`);
+await warm.close();
+
 // the collector asks for a last view check when its window ends
 await page.goto(`${BASE}/traffic.html?src=live&cam=test-i495&video=media/i495.webm&lang=en`);
 await page.waitForFunction(() => window.__traffic && window.__traffic.mode === "live" && window.__traffic.mediaSeconds > 1, null, { timeout: 120000, polling: 500 });
