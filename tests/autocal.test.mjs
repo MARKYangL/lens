@@ -2,7 +2,7 @@
 // and the traffic on it, checked on synthetic pictures and tracks from a known camera.
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { vanishingPoint } from "../src/traffic/autocal.js";
+import { vanishingPoint, ridgeResponse, laneRays } from "../src/traffic/autocal.js";
 
 /** Deterministic random numbers, so a failing case can be replayed. */
 const rng = (seed) => () => ((seed = (seed * 1103515245 + 12345) & 0x7fffffff) / 0x7fffffff);
@@ -28,4 +28,55 @@ test("too few tracks give no vanishing point", () => {
 test("parallel tracks give no vanishing point", () => {
   const segs = Array.from({ length: 10 }, (_, i) => ({ x0: 100 * i, y0: 100, x1: 100 * i, y1: 700 }));
   assert.equal(vanishingPoint(segs, { rnd: rng(1) }), null);
+});
+
+/**
+ * A gray picture of an empty road seen by a pinhole camera (focal length f px, height h m,
+ * horizon row y0, centre column cx), 2×2 supersampled. lines: [{X, width, dash: [len, period] | null, v}]
+ * with X the lateral position in metres and dashes starting at Z = 4 m, as in the simulator.
+ */
+export function renderRoad({ W = 1280, H = 720, f = 1500, h = 5, y0 = -60, cx = 640, roll = 0, lines, road = 60, maxZ = 400 }) {
+  const g = new Uint8Array(W * H), cr = Math.cos(roll), sr = Math.sin(roll);
+  for (let y = 0; y < H; y++) for (let x = 0; x < W; x++) {
+    let acc = 0;
+    for (const [ox, oy] of [[0.25, 0.25], [0.75, 0.25], [0.25, 0.75], [0.75, 0.75]]) {
+      // undo the roll about the picture centre, then the level camera
+      const dx = x + ox - W / 2, dy = y + oy - H / 2;
+      const px = W / 2 + dx * cr + dy * sr, py = H / 2 - dx * sr + dy * cr;
+      let v = 110; // sky and far scenery
+      if (py > y0 + 1e-6) {
+        const Z = (f * h) / (py - y0), X = ((px - cx) * Z) / f;
+        if (Z < maxZ) {
+          v = road;
+          for (const l of lines) if (Math.abs(X - l.X) < (l.width ?? 0.15) / 2 && (!l.dash || ((Z - 4) % l.dash[1] + l.dash[1]) % l.dash[1] < l.dash[0])) v = l.v ?? 225;
+        }
+      }
+      acc += v;
+    }
+    g[y * W + x] = acc / 4;
+  }
+  return g;
+}
+const SIM_LINES = [{ X: -5.4 }, { X: -1.97, v: 190 }, { X: -1.73, v: 190 }, { X: 1.85, dash: [3, 12] }, { X: 5.4 }];
+const bottomX = (X, { W = 1280, H = 720, f = 1500, h = 5, y0 = -60, cx = 640 } = {}) => cx + (f * X) / ((f * h) / (H - 1 + 0.5 - y0));
+
+test("lane rays of a rendered road, with the dashed line told apart", () => {
+  const W = 1280, H = 720, g = renderRoad({ lines: SIM_LINES });
+  const rays = laneRays(ridgeResponse(g, W, H), W, H, { x: 640, y: -60 });
+  assert.equal(rays.length, 5, `found ${rays.map((r) => r.x.toFixed(0)).join(", ")}`);
+  SIM_LINES.forEach((l, i) => assert.ok(Math.abs(rays[i].x - bottomX(l.X)) < 3, `line ${l.X}: ${rays[i].x.toFixed(1)} vs ${bottomX(l.X).toFixed(1)}`));
+  assert.deepEqual(rays.map((r) => r.dashed), [false, false, false, true, false]);
+});
+
+test("lane rays when the vanishing point is inside the picture", () => {
+  const W = 1280, H = 720, cam = { y0: 120, f: 1100, h: 9 };
+  const lines = [{ X: -3.66 }, { X: 0, dash: [3.66, 14.63] }, { X: 3.66, dash: [3.66, 14.63] }, { X: 7.32 }];
+  const rays = laneRays(ridgeResponse(renderRoad({ ...cam, lines }), W, H), W, H, { x: 640, y: 120 });
+  assert.equal(rays.length, 4, `found ${rays.map((r) => r.x.toFixed(0)).join(", ")}`);
+  assert.deepEqual(rays.map((r) => r.dashed), [false, true, true, false]);
+});
+
+test("an empty road has no lane rays", () => {
+  const W = 1280, H = 720;
+  assert.deepEqual(laneRays(ridgeResponse(renderRoad({ lines: [] }), W, H), W, H, { x: 640, y: -60 }), []);
 });

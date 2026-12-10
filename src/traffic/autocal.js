@@ -44,3 +44,85 @@ export function vanishingPoint(segments, { iterations = 200, tolerance = 3, rnd 
   const x = (-sac * sbb + sbc * sab) / det, y = (-sbc * saa + sac * sab) / det;
   return { x, y, inliers: near(x, y).length };
 }
+
+/**
+ * How much each pixel stands out as a thin bright stripe: its brightness minus that of the
+ * darker of its two horizontal neighbourhoods, best over a few stripe widths. Lane markings
+ * run roughly vertically in a road camera's picture, so a horizontal profile crosses them.
+ */
+export function ridgeResponse(gray, w, h) {
+  const out = new Float32Array(w * h), pre = new Float64Array(w + 1);
+  const mean = (a, b) => { a = Math.max(0, a); b = Math.min(w, b); return b > a ? (pre[b] - pre[a]) / (b - a) : NaN; };
+  for (let y = 0; y < h; y++) {
+    const row = y * w;
+    for (let x = 0; x < w; x++) pre[x + 1] = pre[x] + gray[row + x];
+    for (let x = 0; x < w; x++) {
+      let best = 0;
+      for (const sw of [1, 2, 3, 5, 8]) {
+        const a = x - (sw >> 1), b = a + sw;
+        const c = mean(a, b), l = mean(a - 2 * sw, a - sw), r = mean(b + sw, b + 2 * sw);
+        const v = Math.min(c - l, c - r);
+        if (v > best) best = v;
+      }
+      out[row + x] = best;
+    }
+  }
+  return out;
+}
+
+/**
+ * Lane lines: rays from the vanishing point along which the ridge response is strong.
+ * Each ray is named by the column where it meets the bottom row.
+ * @returns [{x, strength, dashed, profile, s0}] sorted by x. profile holds the ridge
+ *          response along the ray at 1 px steps of image distance from the vanishing point,
+ *          starting at distance s0; dashed when the stripe is on for a minority of its length.
+ */
+export function laneRays(ridge, w, h, vp, { region = [-0.25 * w, 1.25 * w], minStrength = 6, minSeparation = 6 } = {}) {
+  // the profile reaches far up the road (dash spacing needs it); the strength that decides
+  // what is a line uses only the nearer rows, where neighbouring lines (a double line) are apart
+  const yb = h - 1, yTop = Math.max(0, Math.ceil(vp.y + 0.15 * (yb - vp.y))), yNear = Math.max(yTop, Math.ceil(vp.y + 0.45 * (yb - vp.y)));
+  const sample = (x, y) => {
+    if (x < 0 || x > w - 1.001) return NaN;
+    const i = x | 0, f = x - i, k = y * w + i;
+    return ridge[k] * (1 - f) + ridge[k + 1] * f;
+  };
+  const along = (xb) => {
+    let sum = 0, n = 0;
+    for (let y = yNear; y <= yb; y++) {
+      const v = sample(vp.x + ((xb - vp.x) * (y - vp.y)) / (yb - vp.y), y);
+      if (v === v) { sum += v; n++; }
+    }
+    return n >= 0.3 * (yb - yNear + 1) ? sum / n : 0;
+  };
+  const step = 0.5, xs = [], st = [];
+  for (let xb = region[0]; xb <= region[1]; xb += step) { xs.push(xb); st.push(along(xb)); }
+  const top = Math.max(0, ...st), floor = Math.max(minStrength, 0.08 * top), win = Math.round(minSeparation / step);
+  const rays = [];
+  for (let i = 1; i < st.length - 1; i++) {
+    if (st[i] < floor) continue;
+    let peak = true;
+    for (let j = Math.max(0, i - win); j <= Math.min(st.length - 1, i + win) && peak; j++) if (st[j] > st[i] || (st[j] === st[i] && j < i)) peak = false;
+    if (!peak) continue;
+    const d = st[i - 1] - 2 * st[i] + st[i + 1], off = d < 0 ? (0.5 * (st[i - 1] - st[i + 1])) / d : 0;
+    const x = xs[i] + off * step;
+    rays.push({ x, strength: st[i], ...profileAlong(x) });
+  }
+  return rays;
+
+  function profileAlong(xb) {
+    const dx = xb - vp.x, dy = yb - vp.y, len = Math.hypot(dx, dy), ux = dx / len, uy = dy / len;
+    const s0 = Math.ceil((yTop - vp.y) / uy), s1 = Math.floor(len);
+    const profile = new Float32Array(Math.max(0, s1 - s0 + 1));
+    for (let s = s0; s <= s1; s++) {
+      const y = vp.y + s * uy, yi = Math.round(y);
+      const v = yi >= 0 && yi < h ? sample(vp.x + s * ux, yi) : NaN;
+      profile[s - s0] = v === v ? v : 0;
+    }
+    let peak = 0;
+    for (const v of profile) if (v > peak) peak = v;
+    let on = 0;
+    for (const v of profile) if (v > 0.4 * peak) on++;
+    const frac = profile.length ? on / profile.length : 0;
+    return { profile, s0, dashed: frac > 0.1 && frac < 0.7 };
+  }
+}
