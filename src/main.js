@@ -340,5 +340,3 @@ else { state.steps = PRESETS.find((p) => p.id === "comic").steps.map(([id, v]) =
 applyLang();
 useSource("demo");
 requestAnimationFrame(loop);
-// the demo title uses Space Grotesk; redraw once the font is ready
-document.fonts?.ready.then(() => (dirty = true));

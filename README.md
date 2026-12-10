@@ -4,7 +4,7 @@
 
 **Live demo: https://markyangl.github.io/lens/** · **Traffic camera: https://markyangl.github.io/lens/traffic.html**
 
-![Lens: original on the left, Sobel edges colored by direction on the right](og.png)
+![Lens: the demo scene, original on the left and the cartoon filter on the right](og.png)
 
 - **11 filters, freely stackable.** Reorder them, toggle them and tune each parameter live.
 - **Sources:** procedural demo scene, webcam, image or video upload. You can also drag and drop or paste an image.

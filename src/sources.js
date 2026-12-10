@@ -19,85 +19,87 @@ export function demoSource() {
   let seed = 7;
   const rnd = () => ((seed = (seed * 16807) % 2147483647) / 2147483647);
   const ridge = (n, amp, base) => Array.from({ length: n + 1 }, () => base - rnd() * amp);
+  // hills far → near; hazy blue to deep green (iOS-like flat colours, daylight)
   const layers = [
-    { pts: ridge(16, 120, 430), color: "#3b2a6b", speed: 6 },
-    { pts: ridge(22, 110, 500), color: "#25204d", speed: 14 },
-    { pts: ridge(28, 90, 575), color: "#151532", speed: 28 },
+    { pts: ridge(14, 130, 420), color: "#A7BCD0", speed: 4 },
+    { pts: ridge(20, 90, 452), color: "#7FA88C", speed: 9 },
+    { pts: ridge(26, 60, 478), color: "#4E8B66", speed: 16 },
   ];
-  const stars = Array.from({ length: 140 }, () => [rnd() * W, rnd() * H * 0.55, rnd() * 1.6 + 0.3]);
+  const clouds = Array.from({ length: 5 }, (_, i) => [rnd() * W, 70 + rnd() * 160, 0.6 + rnd() * 0.7, 6 + i * 3]);
+  const houses = Array.from({ length: 9 }, (_, i) => [180 + i * 46 + rnd() * 18, 22 + rnd() * 14, ["#FF3B30", "#FF9500", "#FFCC00", "#007AFF", "#5856D6", "#34C759"][i % 6]]);
+  const trees = Array.from({ length: 14 }, (_, i) => [i * 34 + rnd() * 12 - 20, 60 + rnd() * 50]);
+  const HZ = 488; // shoreline
 
   function drawRidge(L, t) {
     const seg = (W + 400) / (L.pts.length - 1), off = (t * L.speed) % seg;
     x.fillStyle = L.color;
     x.beginPath();
-    x.moveTo(-200, H);
+    x.moveTo(-200, HZ + 2);
     for (let i = 0; i < L.pts.length; i++) {
       const px = -200 + i * seg - off, py = L.pts[(i + Math.floor((t * L.speed) / seg)) % L.pts.length];
       x.lineTo(px, py);
     }
-    x.lineTo(W + 200, H);
+    x.lineTo(W + 200, HZ + 2);
+    x.fill();
+  }
+
+  function cloud(cx, cy, k) {
+    x.beginPath();
+    for (const [dx, dy, r] of [[-60, 8, 34], [-20, -12, 46], [30, -4, 40], [70, 10, 28]]) x.moveTo(cx + dx * k + r * k, cy + dy * k), x.arc(cx + dx * k, cy + dy * k, r * k, 0, Math.PI * 2);
+    x.roundRect(cx - 94 * k, cy + 4 * k, 192 * k, 34 * k, 17 * k);
     x.fill();
   }
 
   function tick(t) {
     // sky
-    const sky = x.createLinearGradient(0, 0, 0, H);
-    sky.addColorStop(0, "#0b1030"); sky.addColorStop(0.55, "#6a2c70"); sky.addColorStop(0.8, "#f08a5d"); sky.addColorStop(1, "#f9ed69");
-    x.fillStyle = sky; x.fillRect(0, 0, W, H);
-    for (const [sx, sy, r] of stars) {
-      x.globalAlpha = 0.5 + 0.5 * Math.sin(t * 2 + sx);
-      x.fillStyle = "#fff"; x.fillRect(sx, sy, r, r);
-    }
-    x.globalAlpha = 1;
-    // sun with stripes
-    const sunY = 400 + Math.sin(t * 0.4) * 12;
-    const sun = x.createLinearGradient(0, sunY - 150, 0, sunY + 150);
-    sun.addColorStop(0, "#fff3a8"); sun.addColorStop(1, "#ff4f8b");
-    x.save();
-    x.beginPath(); x.arc(W * 0.5, sunY, 150, 0, Math.PI * 2); x.clip();
-    x.fillStyle = sun; x.fillRect(W * 0.5 - 150, sunY - 150, 300, 300);
-    x.fillStyle = "#6a2c70";
-    for (let i = 0; i < 7; i++) x.fillRect(W * 0.5 - 150, sunY + 10 + i * 20 + ((t * 18) % 20), 300, 3 + i * 1.2);
-    x.restore();
+    const sky = x.createLinearGradient(0, 0, 0, HZ);
+    sky.addColorStop(0, "#6FB1EA"); sky.addColorStop(1, "#D9ECFA");
+    x.fillStyle = sky; x.fillRect(0, 0, W, HZ);
+    // sun
+    const sx = W * 0.78, sy = 140;
+    const halo = x.createRadialGradient(sx, sy, 40, sx, sy, 150);
+    halo.addColorStop(0, "rgba(255,248,220,.75)"); halo.addColorStop(1, "rgba(255,248,220,0)");
+    x.fillStyle = halo; x.fillRect(sx - 150, sy - 150, 300, 300);
+    x.fillStyle = "#FFF7DC"; x.beginPath(); x.arc(sx, sy, 54, 0, Math.PI * 2); x.fill();
+    // clouds drift right and wrap
+    x.fillStyle = "#FFFFFF";
+    for (const [cx, cy, k, v] of clouds) cloud(((cx + t * v) % (W + 300)) - 150, cy, k);
     layers.forEach((L) => drawRidge(L, t));
-    // perspective grid floor
-    x.strokeStyle = "rgba(124,249,255,.55)"; x.lineWidth = 1.5;
-    const hz = 590;
-    for (let i = -20; i <= 20; i++) { x.beginPath(); x.moveTo(W / 2 + i * 18, hz); x.lineTo(W / 2 + i * 160, H); x.stroke(); }
-    for (let k = 0; k < 9; k++) {
-      const f = ((k + (t * 0.6) % 1) / 9) ** 2, y = hz + f * (H - hz);
-      x.beginPath(); x.moveTo(0, y); x.lineTo(W, y); x.stroke();
+    // houses on the far shore
+    for (const [hx, hh, roof] of houses) {
+      x.fillStyle = "#F5F5F0"; x.fillRect(hx, HZ - hh, 30, hh);
+      x.fillStyle = roof; x.beginPath(); x.moveTo(hx - 4, HZ - hh); x.lineTo(hx + 15, HZ - hh - 16); x.lineTo(hx + 34, HZ - hh); x.fill();
+      x.fillStyle = "#3A4A5A"; x.fillRect(hx + 11, HZ - hh * 0.55, 8, hh * 0.55);
     }
-    // spinning wireframe cube
-    const cx = W * 0.8, cy = 250, s = 105, a = t * 0.7, b = t * 0.45;
-    const V = [-1, 1].flatMap((i) => [-1, 1].flatMap((j) => [-1, 1].map((k) => [i, j, k])));
-    const P = V.map(([px, py, pz]) => {
-      let X = px * Math.cos(a) - pz * Math.sin(a), Z = px * Math.sin(a) + pz * Math.cos(a);
-      let Y = py * Math.cos(b) - Z * Math.sin(b); Z = py * Math.sin(b) + Z * Math.cos(b);
-      const k = 3.2 / (Z + 4.2);
-      return [cx + X * s * k, cy + Y * s * k];
-    });
-    x.strokeStyle = "#7cf9ff"; x.lineWidth = 3;
-    for (let i = 0; i < 8; i++) for (let j = i + 1; j < 8; j++) {
-      const d = V[i].reduce((n, v, q) => n + (v !== V[j][q]), 0);
-      if (d === 1) { x.beginPath(); x.moveTo(...P[i]); x.lineTo(...P[j]); x.stroke(); }
+    // lake with a soft reflection band and moving glints
+    const lake = x.createLinearGradient(0, HZ, 0, H);
+    lake.addColorStop(0, "#8FC3E6"); lake.addColorStop(1, "#2F75A8");
+    x.fillStyle = lake; x.fillRect(0, HZ, W, H - HZ);
+    x.fillStyle = "rgba(78,139,102,.35)"; x.fillRect(0, HZ, W, 18);
+    x.fillStyle = "rgba(255,255,255,.45)";
+    for (let k = 0; k < 18; k++) {
+      const gy = HZ + 26 + ((k * 37) % (H - HZ - 40)), gx = ((k * 211 + t * (12 + (k % 5) * 6)) % (W + 120)) - 60;
+      x.fillRect(gx, gy, 40 + (k % 4) * 18, 2);
     }
-    // orbiting rings on the left
-    for (let k = 0; k < 3; k++) {
-      x.strokeStyle = ["#ff5fa2", "#a46bff", "#7cf9ff"][k]; x.lineWidth = 3;
-      x.beginPath();
-      x.ellipse(W * 0.2, 280, 110 - k * 22, 40 + k * 14, t * (0.4 + k * 0.25) + k, 0, Math.PI * 2);
-      x.stroke();
+    // sailboat crossing the lake
+    const bx = ((t * 40) % (W + 300)) - 150, by = 600 + Math.sin(t * 1.6) * 3;
+    x.fillStyle = "#FFFFFF";
+    x.beginPath(); x.moveTo(bx, by - 8); x.lineTo(bx, by - 120); x.lineTo(bx + 70, by - 8); x.fill();
+    x.fillStyle = "#E9F1F7";
+    x.beginPath(); x.moveTo(bx - 6, by - 8); x.lineTo(bx - 6, by - 92); x.lineTo(bx - 52, by - 8); x.fill();
+    x.fillStyle = "#3A4A5A"; x.fillRect(bx - 2, by - 124, 4, 118);
+    x.fillStyle = "#FF9500";
+    x.beginPath(); x.moveTo(bx - 70, by - 8); x.lineTo(bx + 90, by - 8); x.lineTo(bx + 66, by + 16); x.lineTo(bx - 50, by + 16); x.fill();
+    x.fillStyle = "rgba(20,60,90,.25)"; x.fillRect(bx - 50, by + 18, 116, 4);
+    // near shore with pines (bottom left)
+    x.fillStyle = "#3C7553";
+    x.beginPath(); x.moveTo(0, H); x.lineTo(0, 650); x.quadraticCurveTo(220, 630, 470, H); x.fill();
+    for (const [tx, th] of trees) {
+      const base = 650 + (tx / 470) * 50;
+      if (tx > 430) continue;
+      x.fillStyle = "#6B4F3A"; x.fillRect(tx + 7, base - 10, 6, 14);
+      x.fillStyle = "#2C5E44"; x.beginPath(); x.moveTo(tx - 6, base - 6); x.lineTo(tx + 10, base - th); x.lineTo(tx + 26, base - 6); x.fill();
     }
-    x.fillStyle = "#fff3a8"; x.beginPath(); x.arc(W * 0.2, 280, 14, 0, Math.PI * 2); x.fill();
-    // title
-    x.font = "700 120px 'Space Grotesk', system-ui, sans-serif";
-    x.textAlign = "center"; x.textBaseline = "middle";
-    x.fillStyle = "rgba(255,255,255,.92)";
-    x.fillText("LENS", W * 0.5, 160);
-    x.font = "400 24px 'JetBrains Mono', ui-monospace, monospace";
-    x.fillStyle = "rgba(255,255,255,.75)";
-    x.fillText("real-time GPU image processing", W * 0.5, 240);
   }
   tick(0);
   return { kind: "demo", el: c, width: W, height: H, live: true, mirror: false, tick, stop() {} };

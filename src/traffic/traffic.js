@@ -217,7 +217,7 @@ function dbg(msg) {
   }
   el.textContent += `${(performance.now() / 1000).toFixed(1)}s ${msg}\n`;
 }
-const BUILD = "2026-12-09m"; // shown in ?debug=1, to tell a cached script from the current one
+const BUILD = "2026-12-10a"; // shown in ?debug=1, to tell a cached script from the current one
 if (debugOn) queueMicrotask(() => dbg("build " + BUILD));
 const hostBox = document.createElement("div"); // keeps the video in the document: iOS will not decode a detached one
 hostBox.style.cssText = "position:fixed;width:1px;height:1px;opacity:0;pointer-events:none;overflow:hidden;left:0;top:0";
@@ -695,9 +695,9 @@ function analyseExtra(e, blobs, t) {
 }
 
 /* ---------------- overlay ---------------- */
-function label(x, text, px, py, bg = "rgba(5,6,10,.7)", fg = "rgba(255,255,255,.9)") {
+function label(x, text, px, py, bg = "rgba(0,0,0,.55)", fg = "#fff") {
   const w = x.measureText(text).width + 12, fs = parseFloat(x.font.split("px")[0].split(" ").pop());
-  x.fillStyle = bg; x.fillRect(px, py - fs - 4, w, fs + 8);
+  x.fillStyle = bg; x.beginPath(); x.roundRect(px, py - fs - 4, w, fs + 8, Math.min(6, fs * 0.4)); x.fill();
   x.fillStyle = fg; x.fillText(text, px + 6, py);
 }
 
@@ -732,10 +732,10 @@ function drawZoneVideo(x, k) {
   put(`${tr("zoneStart")} 0 m`, sx, sy);
   put(`${tr("zoneEnd")} ${cal.zone.end.toFixed(1)} m`, ex, ey);
   // calibration quad and handles
-  x.strokeStyle = "#f5c96a"; x.lineWidth = 1.5 * k;
+  x.strokeStyle = "#FFCC00"; x.lineWidth = 1.5 * k;
   x.beginPath(); cal.points.forEach((p, i) => (i ? x.lineTo(...p) : x.moveTo(...p))); x.closePath(); x.stroke();
   cal.points.forEach((p, i) => {
-    x.fillStyle = i === drag ? "#fff" : "#f5c96a";
+    x.fillStyle = i === drag ? "#fff" : "#FFCC00";
     x.beginPath(); x.arc(p[0], p[1], 5 * k, 0, Math.PI * 2); x.fill();
   });
 }
@@ -746,22 +746,22 @@ function drawOverlay() {
   if (!state.overlay || !tracker) return;
   const x = octx;
   x.lineWidth = 2 * Math.max(0.75, k);
-  x.font = `600 ${Math.round(15 * Math.max(0.8, k))}px 'JetBrains Mono', monospace`;
+  x.font = `600 ${Math.round(15 * Math.max(0.8, k))}px -apple-system, BlinkMacSystemFont, system-ui, sans-serif`;
   x.textBaseline = "alphabetic";
   // a live camera's calibration is fixed (cameras.json): no zone lines or handles over the picture.
   // A clip is calibrated by hand, so it shows the zone and the draggable points.
   if (state.mode === "sim") drawZoneSim(x); else if (state.mode === "video") drawZoneVideo(x, Math.max(0.8, k));
   if (state.mode === "live" && live.moved.value) {
-    label(x, tr(live.moved.reason === "size" ? "camSize" : "camMoved"), 16, 40 * k + 10, "rgba(255,77,106,.9)", "#fff");
+    label(x, tr(live.moved.reason === "size" ? "camSize" : "camMoved"), 16, 40 * k + 10, "rgba(255,59,48,.92)", "#fff");
     return;
   }
   x.lineWidth = 2 * Math.max(0.75, k);
   if (real() && nnState !== "off" && nnState !== "on") {
-    label(x, tr("nnLoading"), 16, 40 * k + 10, "rgba(5,6,10,.7)", "#7cf9ff");
+    label(x, tr("nnLoading"), 16, 40 * k + 10);
     return;
   }
   if (!analysing()) {
-    label(x, tr("learning"), 16, 40 * k + 10, "rgba(5,6,10,.7)", "#7cf9ff");
+    label(x, tr("learning"), 16, 40 * k + 10);
     return;
   }
   const limit = state.limitMph * MPH;
@@ -773,7 +773,7 @@ function drawOverlay() {
     if (!s || !r || stationary(s)) continue; // a patch of light or a leftover, not a vehicle
     const b = toCam(nn && now != null ? tracker.predictBox(t, now) : t.box);
     const bad = r.violations.length > 0 || (state.mode === "sim" && s.speed != null && s.speed > limit);
-    const col = bad ? "#ff4d6a" : "#7cf9ff";
+    const col = bad ? "#FF3B30" : "#34C759";
     x.strokeStyle = col;
     x.strokeRect(b.x0, b.y0, b.x1 - b.x0, b.y1 - b.y0);
     if (b.y1 - b.y0 < 22 * k && !r.violations.length) continue; // too small to label legibly
@@ -781,9 +781,9 @@ function drawOverlay() {
     const nearZone = s.z != null && s.z > zone.start - 10 && s.z < zone.end + 15;
     const speed = r.speed ?? (nearZone && s.samples.length >= (nn ? 4 : 8) && fitResidual(s.samples) < 0.5 ? s.speed : null);
     const text = [`#${t.id}`, speed != null ? fmtSpeed(speed) : null, r.plate].filter(Boolean).join("  ");
-    label(x, text, b.x0 - 1, b.y0 - 4, bad ? "rgba(255,77,106,.9)" : "rgba(5,6,10,.75)", bad ? "#fff" : col);
+    label(x, text, b.x0 - 1, b.y0 - 4, bad ? "rgba(255,59,48,.92)" : "rgba(0,0,0,.55)", "#fff");
   }
-  label(x, `${fps.toFixed(0)} fps` + (nnTracking() && nnMs != null ? `  ·  NN${net && net.backend === "cpu" ? " CPU" : ""} ${nnMs.toFixed(0)} ms` + (liveStream() && nnHz != null ? ` ${nnHz.toFixed(0)}/s` : "") : "") + (real() && video && video.playbackRate < 0.99 ? `  ·  ${video.playbackRate.toFixed(2)}×` : ""), 12, oh - 14, "rgba(5,6,10,.6)", "#7cf9ff");
+  label(x, `${fps.toFixed(0)} fps` + (nnTracking() && nnMs != null ? `  ·  NN${net && net.backend === "cpu" ? " CPU" : ""} ${nnMs.toFixed(0)} ms` + (liveStream() && nnHz != null ? ` ${nnHz.toFixed(0)}/s` : "") : "") + (real() && video && video.playbackRate < 0.99 ? `  ·  ${video.playbackRate.toFixed(2)}×` : ""), 12, oh - 14);
 }
 
 /* ---------------- calibration handles (real footage) ---------------- */
