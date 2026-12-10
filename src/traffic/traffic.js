@@ -88,7 +88,7 @@ function useExtraRoads(defs = []) {
 // tests); the camera's calibration and moved check still apply.
 const videoParam = params.get("video");
 let cams = null, cam = null, camRef = null;
-const live = { seconds: 0, shown: 0, ok: false, nextCheck: 0, checked: false, night: false, moved: { value: false, reason: null, score: null, ever: false } };
+const live = { seconds: 0, calibratedAt: 0, shown: 0, ok: false, nextCheck: 0, checked: false, night: false, moved: { value: false, reason: null, score: null, ever: false } };
 async function loadCameras() {
   if (!cams) cams = parseCameras(await (await fetch("cameras.json")).json());
   return cams;
@@ -174,11 +174,20 @@ const PRESET_KEY = "lens.presets";
 const b64 = (a) => btoa(String.fromCharCode(...a));
 const unb64 = (s) => Uint8Array.from(atob(s), (c) => c.charCodeAt(0));
 /** Calibrations learned for a camera, newest first: { size, ref (gray thumbnail), refSize, cal, flow }. */
+// ?presets=<url>: learned views kept elsewhere ({ camId: [preset] }, as window.__traffic.preset
+// publishes them), e.g. by a collector whose browser starts empty every run
+const presetsParam = params.get("presets");
+let remotePresets = {}, presetsPending = false;
 let presetCache = null;
 function learnedPresets(id) {
   if (presetCache && presetCache.id === id) return presetCache.list;
-  let list = [];
-  try { list = (JSON.parse(localStorage.getItem(PRESET_KEY) || "{}")[id] || []).map((p) => ({ ...p, ref: unb64(p.ref) })); } catch { /* blocked */ }
+  let stored = [];
+  try { stored = JSON.parse(localStorage.getItem(PRESET_KEY) || "{}")[id] || []; } catch { /* blocked */ }
+  const list = [];
+  for (const p of [...stored, ...(remotePresets[id] || [])]) {
+    if (list.some((q) => q.key === p.key) || !p.cal || typeof p.ref !== "string") continue;
+    try { list.push({ ...p, ref: unb64(p.ref) }); } catch { /* not base64: skip */ }
+  }
   presetCache = { id, list };
   return list;
 }
@@ -212,7 +221,7 @@ function calibratingFrame(t, source) {
 function recordingEnded(v) {
   if (v !== video || state.mode !== "live" || auto.phase !== "calibrating") return;
   tryAutoCalibration(v.currentTime, v, true);
-  if (calSource === "auto") { v.currentTime = 0; v.play().catch(() => {}); }
+  if (calSource === "auto") { live.calibratedAt = 0; v.currentTime = 0; v.play().catch(() => {}); }
 }
 function tryAutoCalibration(t, source, last = false) {
   const tracks = [...auto.boxes.values()].filter((b) => b.length >= AUTO.minBoxes).map((boxes) => ({ boxes }));
@@ -227,6 +236,7 @@ function tryAutoCalibration(t, source, last = false) {
   if (res.ok) {
     stopAuto();
     calSource = "auto"; calKey = `auto:${Date.now()}`; flow = res.flow;
+    live.seconds = 0; live.calibratedAt = t; // measured seconds count for the calibration in use
     useCalibration(res.cal);
     useExtraRoads([]);
     if (state.mode === "live") {
@@ -312,7 +322,7 @@ function dbg(msg) {
   }
   el.textContent += `${(performance.now() / 1000).toFixed(1)}s ${msg}\n`;
 }
-const BUILD = "2026-12-10d"; // shown in ?debug=1, to tell a cached script from the current one
+const BUILD = "2026-12-10e"; // shown in ?debug=1, to tell a cached script from the current one
 if (debugOn) queueMicrotask(() => dbg("build " + BUILD));
 const hostBox = document.createElement("div"); // keeps the video in the document: iOS will not decode a detached one
 hostBox.style.cssText = "position:fixed;width:1px;height:1px;opacity:0;pointer-events:none;overflow:hidden;left:0;top:0";
@@ -421,7 +431,12 @@ async function startLive(id) {
   state.limitMph = cam.postedMph; // the slider shows the posted limit; speeding is OVER_LIMIT_MPH above it
   $("#limit").value = Math.min(85, Math.max(50, state.limitMph));
   showLimit();
-  live.seconds = 0; live.shown = 0; live.ok = false; live.nextCheck = 0;
+  live.seconds = 0; live.shown = 0; live.ok = false; live.nextCheck = 0; live.calibratedAt = 0;
+  if (presetsParam) {
+    presetsPending = true;
+    fetch(presetsParam).then((r) => (r.ok ? r.json() : {})).catch(() => ({}))
+      .then((j) => { remotePresets = j && typeof j === "object" ? j : {}; presetCache = null; presetsPending = false; });
+  }
   live.moved = { value: false, reason: null, score: null, ever: false };
   live.checked = false; // nothing is measured until the first view check has passed
   const [rw, rh] = refSize(cam);
@@ -461,9 +476,10 @@ function knownViews() {
   for (const p of learned) views.push({ source: "auto", ...p });
   return views;
 }
-function useView(view) {
+function useView(view, t) {
   if (calKey === view.key) return;
   stopAuto();
+  live.seconds = 0; live.calibratedAt = t;
   calSource = view.source; calKey = view.key; flow = view.flow || null;
   useCalibration(view.cal);
   useExtraRoads(view.roads);
@@ -474,7 +490,7 @@ function useView(view) {
 function checkView(v) {
   // a pixel of rounding is normal (display aspect), a different encoder resolution is not
   const off = (a, b) => Math.abs(a - b) > 0.02 * b;
-  if (!camRef && !auto.forced && live.moved.reason !== "reference") return; // reference still loading: check on the next frame
+  if ((!camRef && !auto.forced && live.moved.reason !== "reference") || presetsPending) return; // still loading: check on the next frame
   const t = v.currentTime || 0;
   let moved = null, match = null;
   for (const view of knownViews()) {
@@ -492,7 +508,7 @@ function checkView(v) {
     live.night = det.options.night = isNight(g);
     moved = blankFrame(g) ? { value: true, reason: "blank", score: null } : { value: true, reason: "scene", score: null };
   }
-  if (match) useView(match);
+  if (match) useView(match, t);
   else if (moved.value && !live.moved.value) resetAnalysis(true);
   live.moved = { ...moved, ever: live.moved.ever || moved.value };
   live.checked = true;
@@ -1034,7 +1050,9 @@ function updateVideoStats(t) {
 /** window.__traffic for a live camera: read by the collector, which keeps only these numbers. */
 function publishLive(t, measured = [...records.values()].filter((r) => r.speed != null)) {
   window.__traffic = {
-    mode: "live", cam: cam.id, detector: detectorName(), time: t, calibration: calibration(), autocal: auto.last, calibrationPoints: { points: cal.points, cycles: cal.cycles, dashCycleM: cal.cycleM, laneM: cal.laneM }, mediaSeconds: live.seconds, streamOk: live.ok, moved: { ...live.moved }, notice: notice(), shown: live.shown, night: live.night,
+    mode: "live", cam: cam.id, detector: detectorName(), time: t, calibration: calibration(), autocal: auto.last, calibrationPoints: { points: cal.points, cycles: cal.cycles, dashCycleM: cal.cycleM, laneM: cal.laneM }, calibratedAt: live.calibratedAt,
+    preset: calSource === "auto" && autoRef && calKey === autoRef.key ? { ...autoRef, ref: b64(autoRef.ref) } : null, // learned in this visit: worth keeping
+    mediaSeconds: live.seconds, streamOk: live.ok, moved: { ...live.moved }, notice: notice(), shown: live.shown, night: live.night,
     stats: stats || { tracks: 0, measured: 0, meanSpeed: null, medianSpeed: null, towards: 0, away: 0, violations: 0 },
     vehicles: () => measured.map((r) => ({ id: r.id, speed: r.speed, dir: r.dir })),
     // a view check on the current frame, for the collector at the end of its window (a turn in

@@ -125,6 +125,15 @@ const amph = ac.stats.medianSpeed / 0.44704;
   check(errors.length === 0, "automatic calibration runs without errors" + (errors.length ? ": " + errors.join(" | ") : ""));
   check(Math.abs(along / 36.576 - 1) < 0.04 && Math.abs(across / 3.6576 - 1) < 0.04, `automatic calibration agrees with the hand calibration within 4% (${along.toFixed(2)} m, ${across.toFixed(2)} m)`);
   check(ac.stats.measured >= 3 && amph > 45 && amph < 80, `automatic calibration measures plausible speeds (${amph.toFixed(1)} mph over ${ac.stats.measured})`);
+  check(ac.calibratedAt === 0 && ac.preset && ac.preset.cal && typeof ac.preset.ref === "string", "the learned view is published for the collector to keep, and the replayed pass measures from the start");
+  // handed back with ?presets=, the learned view is recognised at once: no second calibration
+  errors.length = 0;
+  await page.route("**/__presets.json", (r) => r.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify({ "test-i495": [ac.preset] }) }));
+  await page.goto(`${BASE}/traffic.html?src=live&cam=test-i495&video=media/i495.webm&det=classic&autocal=1&presets=__presets.json&lang=en`);
+  await page.waitForFunction(() => window.__traffic && window.__traffic.mode === "live" && window.__traffic.time > 8, null, { timeout: 120000, polling: 500 });
+  const pr = await page.evaluate(() => window.__traffic);
+  check(errors.length === 0 && pr.calibration === "auto" && !pr.autocal && pr.mediaSeconds > 4, `a learned view handed back with ?presets= is used at once (${pr.calibration}, ${pr.mediaSeconds.toFixed(1)} s analysed)`);
+  await page.unroute("**/__presets.json");
 }
 if (SHOTS) await page.screenshot({ path: `${SHOTS}/traffic-live.png` });
 
