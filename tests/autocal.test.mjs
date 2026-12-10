@@ -2,7 +2,7 @@
 // and the traffic on it, checked on synthetic pictures and tracks from a known camera.
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { vanishingPoint, ridgeResponse, laneRays, dashScale, autoCalibrate } from "../src/traffic/autocal.js";
+import { vanishingPoint, vanishingPoints, ridgeResponse, laneRays, dashScale, autoCalibrate } from "../src/traffic/autocal.js";
 import { applyHomography, homography } from "../src/traffic/vision.js";
 
 /** Deterministic random numbers, so a failing case can be replayed. */
@@ -169,4 +169,40 @@ test("too few tracks give up", () => {
   const W = 1280, H = 720;
   const r = autoCalibrate({ gray: renderRoad({ lines: SIM_LINES }), w: W, h: H, tracks: synthTracks({ lanes: SIM_LANES, n: 3 }), laneM: 3.7, cycleM: 12 });
   assert.equal(r.reason, "tracks");
+});
+
+test("traffic in both directions gives no one-way flow", () => {
+  const W = 1280, H = 720;
+  const tracks = [...synthTracks({ lanes: SIM_LANES, n: 8 }), ...synthTracks({ lanes: SIM_LANES, n: 6, away: false })];
+  const r = autoCalibrate({ gray: renderRoad({ lines: SIM_LINES }), w: W, h: H, tracks, laneM: 3.7, cycleM: 12 });
+  assert.equal(r.ok, true, JSON.stringify(r.checks));
+  assert.equal(r.flow, null);
+});
+
+test("vanishingPoints finds the meeting points of two groups of tracks, biggest first", () => {
+  const pencil = (vx, vy, n, x0) => Array.from({ length: n }, (_, i) => {
+    const xb = x0 + i * 40, yb = 700, k = 0.4; // from the bottom row a part of the way to the point
+    return { x0: xb, y0: yb, x1: xb + (vx - xb) * k, y1: yb + (vy - yb) * k };
+  });
+  const segs = [...pencil(640, 100, 12, 300), ...pencil(200, 50, 8, 100)];
+  const vps = vanishingPoints(segs, { rnd: rng(3) });
+  assert.equal(vps.length, 2);
+  assert.ok(Math.hypot(vps[0].x - 640, vps[0].y - 100) < 1 && vps[0].inliers === 12, JSON.stringify(vps[0]));
+  assert.ok(Math.hypot(vps[1].x - 200, vps[1].y - 50) < 1 && vps[1].inliers === 8, JSON.stringify(vps[1]));
+});
+
+test("traffic on a second road towards another vanishing point does not stop the calibration", () => {
+  const W = 1280, H = 720;
+  // a slip road: tracks heading for a point far to the left, as many as on the main road
+  const slip = Array.from({ length: 12 }, (_, i) => {
+    const boxes = [];
+    for (let j = 0; j <= 20; j++) { const x = 200 + i * 30 - j * 9, y = 700 - j * 8; boxes.push({ x0: x - 20, x1: x + 20, y0: y - 30, y1: y, t: j * 0.1 }); }
+    return { boxes };
+  });
+  const r = autoCalibrate({ gray: renderRoad({ lines: SIM_LINES }), w: W, h: H, tracks: [...slip, ...synthTracks({ lanes: SIM_LANES })], laneM: 3.7, cycleM: 12, rnd: rng(5) });
+  assert.equal(r.ok, true, JSON.stringify(r.reason) + " " + JSON.stringify(r.checks));
+  for (const X of SIM_LANES) {
+    const d = roadDist(r.cal, [X, 20], [X, 60]);
+    assert.ok(Math.abs(d / 40 - 1) < 0.02, `lane ${X}: 40 m measured as ${d.toFixed(2)} m`);
+  }
 });

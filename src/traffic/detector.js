@@ -123,6 +123,7 @@ export function createDetector(canvas, width, height) {
   const F = G.target(1, 1);
   let bgA = G.target(1, 1, "rgba16f"), bgB = G.target(1, 1, "rgba16f");
   const m0 = G.target(1, 1), m1 = G.target(1, 1);
+  const bgOut = G.target(1, 1); // 8-bit copy of the background model, for reading it back
   // start-up: boxes are shown after WARMUP frames (about half a second of a 15 fps camera), learnt
   // at a fast rate. The model keeps learning faster than normal until SETTLE frames (about 3 s), so
   // cars that stood in the first frames and were learnt into the background fade out quickly.
@@ -135,7 +136,7 @@ export function createDetector(canvas, width, height) {
     width = w; height = h;
     canvas.width = w; canvas.height = h;
     mw = w >> 1; mh = h >> 1;
-    [F, bgA, bgB].forEach((t) => G.resizeTarget(t, w, h));
+    [F, bgA, bgB, bgOut].forEach((t) => G.resizeTarget(t, w, h));
     [m0, m1].forEach((t) => G.resizeTarget(t, mw, mh));
     mask = new Uint8Array(mw * mh);
     initialised = false; frames = 0;
@@ -186,6 +187,17 @@ export function createDetector(canvas, width, height) {
     frames = SETTLE + 1;
   }
 
+  /** The background model (the empty road) as 8-bit gray, width × height, row 0 at the top. */
+  function readBackground() {
+    G.pass(INGEST, bgOut, { uFrame: bgA.tex });
+    const px = G.read(bgOut), g = new Uint8Array(width * height);
+    for (let y = 0; y < height; y++) {
+      const src = (height - 1 - y) * width * 4, dst = y * width; // GL rows are bottom-up
+      for (let x = 0; x < width; x++) { const i = src + x * 4; g[dst + x] = (px[i] * 77 + px[i + 1] * 150 + px[i + 2] * 29) >> 8; }
+    }
+    return g;
+  }
+
   /** Takes a frame for display only (no motion detection), e.g. when a neural network finds the vehicles. */
   function show(source) {
     G.upload(frameTex, source);
@@ -198,7 +210,7 @@ export function createDetector(canvas, width, height) {
   }
 
   return {
-    process, show, present, resize, seedBackground, options: opts,
+    process, show, present, resize, seedBackground, readBackground, options: opts,
     get mask() { return mask; },
     get maskWidth() { return mw; },
     get maskHeight() { return mh; },

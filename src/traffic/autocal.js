@@ -15,15 +15,8 @@ function lineOf(x0, y0, x1, y1) {
   return n > 1e-9 ? [a / n, b / n, c / n] : null;
 }
 
-/**
- * The point that most track segments point at (RANSAC over pairs, then least squares).
- * @param segments  [{x0, y0, x1, y1}] in pixels, one per vehicle track (first and last base point)
- * @returns {{x, y, inliers}} or null: fewer than 6 usable segments, no finite meeting point,
- *          or under half of the segments within `tolerance` px of it
- */
-export function vanishingPoint(segments, { iterations = 200, tolerance = 3, rnd = Math.random } = {}) {
-  const lines = segments.map((s) => lineOf(s.x0, s.y0, s.x1, s.y1)).filter(Boolean);
-  if (lines.length < 6) return null;
+/** The best meeting point of `lines` (RANSAC over pairs, then least squares), with its inliers. */
+function bestMeeting(lines, { iterations, tolerance, rnd }) {
   const near = (x, y) => lines.filter(([a, b, c]) => Math.abs(a * x + b * y + c) < tolerance);
   let best = null;
   for (let i = 0; i < iterations; i++) {
@@ -35,15 +28,47 @@ export function vanishingPoint(segments, { iterations = 200, tolerance = 3, rnd 
     const n = near(x, y).length;
     if (!best || n > best.n) best = { x, y, n };
   }
-  if (!best || best.n < lines.length / 2) return null;
+  if (!best) return null;
   // least squares on the inliers: minimise the sum of (a x + b y + c)²
-  const ins = near(best.x, best.y);
   let saa = 0, sab = 0, sbb = 0, sac = 0, sbc = 0;
-  for (const [a, b, c] of ins) { saa += a * a; sab += a * b; sbb += b * b; sac += a * c; sbc += b * c; }
+  for (const [a, b, c] of near(best.x, best.y)) { saa += a * a; sab += a * b; sbb += b * b; sac += a * c; sbc += b * c; }
   const det = saa * sbb - sab * sab;
   if (Math.abs(det) < 1e-9) return null;
   const x = (-sac * sbb + sbc * sab) / det, y = (-sbc * saa + sac * sab) / det;
-  return { x, y, inliers: near(x, y).length };
+  return { x, y, members: near(x, y) };
+}
+
+/**
+ * The point that most track segments point at.
+ * @param segments  [{x0, y0, x1, y1}] in pixels, one per vehicle track (first and last base point)
+ * @returns {{x, y, inliers}} or null: fewer than 6 usable segments, no finite meeting point,
+ *          or under `minShare` of the segments within `tolerance` px of it
+ */
+export function vanishingPoint(segments, { iterations = 200, tolerance = 3, minShare = 0.5, rnd = Math.random } = {}) {
+  const lines = segments.map((s) => lineOf(s.x0, s.y0, s.x1, s.y1)).filter(Boolean);
+  if (lines.length < 6) return null;
+  const m = bestMeeting(lines, { iterations, tolerance, rnd });
+  if (!m || m.members.length < minShare * lines.length) return null;
+  return { x: m.x, y: m.y, inliers: m.members.length };
+}
+
+/**
+ * Several meeting points, biggest group first: a view of a bend, a slip road or both
+ * carriageways has one per straight stretch of road. Each is found among the segments the
+ * earlier ones did not take, and needs at least 6 of them and `minShare` of all.
+ * @returns [{x, y, inliers, segments}], `segments` being the input segments that meet there
+ */
+export function vanishingPoints(segments, { count = 3, iterations = 300, tolerance = 3, minShare = 0.2, rnd = Math.random } = {}) {
+  let rest = segments.map((s) => ({ s, l: lineOf(s.x0, s.y0, s.x1, s.y1) })).filter((o) => o.l);
+  const total = rest.length, out = [];
+  while (out.length < count && rest.length >= 6) {
+    const m = bestMeeting(rest.map((o) => o.l), { iterations, tolerance, rnd });
+    if (!m || m.members.length < Math.max(6, minShare * total)) break;
+    const taken = new Set(m.members);
+    out.push({ x: m.x, y: m.y, inliers: taken.size, segments: rest.filter((o) => taken.has(o.l)).map((o) => o.s) });
+    rest = rest.filter((o) => !taken.has(o.l));
+  }
+  return out;
 }
 
 /**
@@ -185,7 +210,27 @@ export function dashScale(profile, s0, cycleM, { samples = 4096, minQuality = 0.
 const median = (a) => { if (!a.length) return NaN; const b = [...a].sort((x, y) => x - y), m = b.length >> 1; return b.length % 2 ? b[m] : 0.5 * (b[m - 1] + b[m]); };
 
 /** Limits of the self-checks. */
-export const CHECKS = { laneTol: 0.1, parallelTol: 0.05, dashTol: 0.05, vehicleM: [1.5, 2.2], angleDeg: 5, minTracks: 6 };
+/** Longest measurement zone, metres (the hand calibrations use 3 cycles: 36.6 m). */
+export const ZONE_M = 40;
+export const CHECKS = { laneTol: 0.1, laneShare: 2 / 3, parallelTol: 0.05, dashTol: 0.08, vehicleM: [1.5, 2.2], angleDeg: 5, minTracks: 6 };
+
+/**
+ * Total least squares line through points in time order: the first and last point projected on
+ * it, its length between them, and the rms distance of the points from it.
+ */
+function trackLine(pts) {
+  const n = pts.length;
+  let mx = 0, my = 0;
+  for (const [x, y] of pts) { mx += x / n; my += y / n; }
+  let sxx = 0, syy = 0, sxy = 0;
+  for (const [x, y] of pts) { sxx += (x - mx) ** 2; syy += (y - my) ** 2; sxy += (x - mx) * (y - my); }
+  const th = 0.5 * Math.atan2(2 * sxy, sxx - syy), dx = Math.cos(th), dy = Math.sin(th);
+  const along = ([x, y]) => (x - mx) * dx + (y - my) * dy;
+  let e = 0;
+  for (const [x, y] of pts) e += (-(x - mx) * dy + (y - my) * dx) ** 2;
+  const a = along(pts[0]), b = along(pts[n - 1]);
+  return { x0: mx + a * dx, y0: my + a * dy, x1: mx + b * dx, y1: my + b * dy, length: Math.abs(b - a), rms: Math.sqrt(e / n) };
+}
 
 /**
  * A calibration in the registry's format, worked out from the empty road and the traffic.
@@ -201,14 +246,28 @@ export function autoCalibrate({ gray, w, h, tracks, laneM, cycleM, rnd = Math.ra
   const checks = {};
   const fail = (reason) => ({ ok: false, reason, checks });
   const base = (b) => [(b.x0 + b.x1) / 2, b.y1];
-  const segs = tracks.filter((t) => t.boxes.length >= 2).map((t) => {
-    const [x0, y0] = base(t.boxes[0]), [x1, y1] = base(t.boxes[t.boxes.length - 1]);
-    return { x0, y0, x1, y1, t };
-  }).filter((s) => Math.hypot(s.x1 - s.x0, s.y1 - s.y0) > 30);
+  // a straight line through all of a track's base points; a track that wanders (a merged or
+  // re-joined blob, a patch of light) or barely moves says nothing about the road's direction
+  const segs = tracks.filter((t) => t.boxes.length >= 3).map((t) => ({ ...trackLine(t.boxes.map(base)), t }))
+    .filter((s) => s.length > Math.max(30, 0.05 * w) && s.rms < Math.max(1.5, 0.0025 * w));
   checks.tracks = segs.length;
   if (segs.length < CHECKS.minTracks) return fail("tracks");
-  const vp = vanishingPoint(segs, { rnd });
-  if (!vp || vp.y > 0.6 * h) return fail("vanishing");
+  // each straight stretch of road in view has its own vanishing point: the first that passes wins
+  const vps = vanishingPoints(segs, { rnd, tolerance: Math.max(3, 0.01 * w) }).filter((vp) => vp.y <= 0.6 * h);
+  if (!vps.length) return fail("vanishing");
+  let first = null;
+  for (const vp of vps) {
+    const r = calibrateAt({ gray, w, h, vp, segs: vp.segments, laneM, cycleM });
+    if (r.ok) return r;
+    first = first || r;
+  }
+  return first;
+}
+
+/** autoCalibrate for one vanishing point and the tracks that head for it. */
+function calibrateAt({ gray, w, h, vp, segs, laneM, cycleM }) {
+  const checks = { tracks: segs.length };
+  const fail = (reason) => ({ ok: false, reason, checks });
   checks.vanishingPoint = [Math.round(vp.x), Math.round(vp.y)];
   const yb = h - 1;
   const atRow = (xb, y) => vp.x + ((xb - vp.x) * (y - vp.y)) / (yb - vp.y); // column of a ray at row y
@@ -241,9 +300,11 @@ export function autoCalibrate({ gray, w, h, tracks, laneM, cycleM, rnd = Math.ra
   // rows: Z = k / s on ray A; s grows with the row
   const ax = A.r.x - vp.x, ay = yb - vp.y, aLen = Math.hypot(ax, ay), uy = ay / aLen;
   const sOf = (y) => (y - vp.y) / uy, yOf = (s) => vp.y + s * uy;
-  const yNear = vp.y + 0.92 * (yb - vp.y), yFar = vp.y + 0.3 * (yb - vp.y);
+  const yNear = vp.y + 0.85 * (yb - vp.y), yFar = vp.y + 0.2 * (yb - vp.y);
   const Z1 = A.d.k / sOf(yNear), Zfar = A.d.k / sOf(Math.max(0, yFar));
-  const cycles = Math.floor((Zfar - Z1) / cycleM);
+  // whole dash cycles, up to about ZONE_M: vehicles must be tracked through the zone, and far
+  // away they shrink to a few pixels and merge
+  const cycles = Math.min(Math.floor((Zfar - Z1) / cycleM), Math.max(1, Math.floor(ZONE_M / cycleM)));
   checks.cycles = cycles;
   if (cycles < 1) return fail("dashes");
   const L = cycles * cycleM, y1 = yNear, y2 = yOf(A.d.k / (Z1 + L));
@@ -254,18 +315,25 @@ export function autoCalibrate({ gray, w, h, tracks, laneM, cycleM, rnd = Math.ra
   // lanes the traffic uses: consecutive rays with track bottoms between them
   const xs = (y) => rays.map((r) => toRoad(atRow(r.x, y), y)[0]);
   const nearX = xs(y1), farX = xs(y2), lanes = [];
-  for (let i = 0; i + 1 < rays.length; i++) if (count(rays[i].x, rays[i + 1].x) > 0) lanes.push({ near: nearX[i + 1] - nearX[i], far: farX[i + 1] - farX[i] });
+  let lo = Infinity, hi = -Infinity; // the span of rays that bound lanes with traffic
+  for (let i = 0; i + 1 < rays.length; i++) if (count(rays[i].x, rays[i + 1].x) > 0) {
+    lanes.push({ near: nearX[i + 1] - nearX[i], far: farX[i + 1] - farX[i], ref: rays[i].x === P || rays[i + 1].x === P ? rays[i].x === Q || rays[i + 1].x === Q : false });
+    lo = Math.min(lo, rays[i].x); hi = Math.max(hi, rays[i + 1].x);
+  }
   checks.laneWidths = lanes.map((l) => +l.near.toFixed(2));
-  const lanesOk = lanes.length > 0 && lanes.every((l) => Math.abs(l.near / laneM - 1) < CHECKS.laneTol && Math.abs(l.far / laneM - 1) < CHECKS.laneTol);
+  // the reference lane is laneM by construction; most of the others must agree (a shoulder or a
+  // missed faint line makes one lane wrong, a rolled camera or a wrong scale makes most of them)
+  const others = lanes.filter((l) => !l.ref), fits = (l) => Math.abs(l.near / laneM - 1) < CHECKS.laneTol && Math.abs(l.far / laneM - 1) < CHECKS.laneTol;
+  const lanesOk = others.length > 0 && others.filter(fits).length >= CHECKS.laneShare * others.length;
   const parallelOk = rays.every((r, i) => i === 0 || Math.abs((farX[i] - farX[0]) - (nearX[i] - nearX[0])) < CHECKS.parallelTol * laneM * Math.max(1, Math.abs(nearX[i] - nearX[0]) / laneM));
   checks.parallel = parallelOk;
   // a second dashed line must agree on the scale along the road
   let dashOk = true;
-  for (const o of scaled.slice(1)) {
+  for (const o of scaled.slice(1).filter((o) => o.r.x >= lo && o.r.x <= hi)) { // lines of this roadway only
     const cx = o.r.x - vp.x, cLen = Math.hypot(cx, ay), cuy = ay / cLen, sc = (y) => (y - vp.y) / cuy;
     const zRoad = toRoad(atRow(o.r.x, y2), y2)[1] - toRoad(atRow(o.r.x, y1), y1)[1];
     const zDash = o.d.k / sc(y2) - o.d.k / sc(y1);
-    if (Math.abs(zDash / zRoad - 1) > CHECKS.dashTol) dashOk = false;
+      if (Math.abs(zDash / zRoad - 1) > CHECKS.dashTol) dashOk = false;
   }
   checks.dashesAgree = dashOk;
   // vehicles: width at the base, and direction along the lanes
@@ -279,12 +347,15 @@ export function autoCalibrate({ gray, w, h, tracks, laneM, cycleM, rnd = Math.ra
     let a = Math.abs(d1 - d2) % Math.PI; if (a > Math.PI / 2) a = Math.PI - a;
     angles.push((a * 180) / Math.PI);
   }
-  const vw = median(widths), ang = median(angles);
+  // the narrower boxes: merged vehicles and shadows only ever make a box wider
+  const vw = widths.length ? [...widths].sort((a, b) => a - b)[Math.floor(0.25 * widths.length)] : NaN, ang = median(angles);
   checks.vehicleWidth = +vw.toFixed(2); checks.trackAngle = +ang.toFixed(1);
   const vehiclesOk = vw >= CHECKS.vehicleM[0] && vw <= CHECKS.vehicleM[1], anglesOk = ang < CHECKS.angleDeg;
   Object.assign(checks, { lanesOk, vehiclesOk, anglesOk });
   if (!(lanesOk && parallelOk && dashOk && vehiclesOk && anglesOk)) return fail("checks");
-  const flow = segs.filter((s) => s.y1 > s.y0).length >= segs.length / 2 ? "towards" : "away";
+  // one-way only when nearly all traffic agrees: a view of both carriageways keeps both directions
+  const towards = segs.filter((s) => s.y1 > s.y0).length / segs.length;
+  const flow = towards >= 0.8 ? "towards" : towards <= 0.2 ? "away" : null;
   const used = [];
   for (let i = 0; i + 1 < rays.length; i++) if (count(rays[i].x, rays[i + 1].x) > 0) used.push(nearX[i], nearX[i + 1]);
   const roi = { x: [+(Math.min(...used) - 0.5).toFixed(2), +(Math.max(...used) + 0.5).toFixed(2)] };

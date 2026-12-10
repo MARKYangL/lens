@@ -33,6 +33,7 @@ export function groundX(x, Z, cam = CAMERA) {
 export const LANE_W = 3.7;
 export const LANES = [-LANE_W, 0, LANE_W]; // lane centres; lane 0 is the carpool lane
 export const DOUBLE_LINE_X = -LANE_W / 2; // double solid line: crossing it is a violation
+export const DASH_CYCLE = 12; // a 3 m dash every 12 m on the dashed lane line
 export const ZONE = { start: 20, end: 60 }; // speed-measurement zone, metres from the camera
 const EDGE = LANE_W * 1.5;
 const NEAR = 6, FAR = 140;
@@ -185,7 +186,7 @@ function drawBackground(rnd) {
   solid(EDGE - 0.15, 0.15, "#e9e6dc");
   solid(DOUBLE_LINE_X - 0.12, 0.12, "#e7c349"); // double solid line (carpool lane)
   solid(DOUBLE_LINE_X + 0.12, 0.12, "#e7c349");
-  for (let z = 4; z < 400; z += 12) quad(LANE_W / 2 - 0.075, LANE_W / 2 + 0.075, z, z + 3, "#e9e6dc"); // dashed
+  for (let z = 4; z < 400; z += DASH_CYCLE) quad(LANE_W / 2 - 0.075, LANE_W / 2 + 0.075, z, z + 3, "#e9e6dc"); // dashed
   // carpool diamonds
   for (const z of [26, 70, 140]) {
     const p = [[0, z - 2], [0.5, z], [0, z + 2], [-0.5, z]].map(([dx, dz]) => project(LANES[0] + dx, dz));

@@ -63,7 +63,7 @@
 
 **Interfaces:**
 - Consumes: Tasks 1–3.
-- Produces: `autoCalibrate({ gray, w, h, tracks: { boxes: {x0,y0,x1,y1,t}[] }[], laneM, cycleM }) -> { ok: true, cal: { points, cycles, dashCycleM, laneM, roi: { x: [a, b] } }, flow: "towards" | "away", checks } | { ok: false, reason: "tracks" | "vanishing" | "lines" | "dashes" | "checks", checks }`.
+- Produces: `autoCalibrate({ gray, w, h, tracks: { boxes: {x0,y0,x1,y1,t}[] }[], laneM, cycleM }) -> { ok: true, cal: { points, cycles, dashCycleM, laneM, roi: { x: [a, b] } }, flow: "towards" | "away" | null, checks } | { ok: false, reason: "tracks" | "vanishing" | "lines" | "dashes" | "checks", checks }`.
 - Checks (each recorded in `checks` with its value): lane spacings within 10 % of `laneM`; dash periods of two dashed lines within 5 % (only if two); median vehicle base width 1.5–2.2 m; median track angle to the nearest lane ray under 5°.
 - [ ] Tests: full synthetic road + synthetic tracks → `ok`, points map to road coordinates within 2 % of road distance at 20–60 m; a camera rolled 4° → `ok: false`; lane width scaled ×1.3 by a wrong `laneM` → `ok: false, reason: "checks"`; no dashed line → `reason: "dashes"`.
 - [ ] FAIL, implement, PASS, commit.

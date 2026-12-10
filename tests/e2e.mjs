@@ -68,6 +68,15 @@ check(t.plates >= 4 && t.platesOk / t.plates >= 0.9, `plate reading ≥ 90% (${t
 check(t.measured >= 4 && t.speedError < 0.03, `speed error < 3% (${(t.speedError * 100).toFixed(2)}%)`);
 if (SHOTS) await page.screenshot({ path: `${SHOTS}/traffic.png` });
 
+// automatic calibration in the simulator: scored against ground truth
+errors.length = 0;
+await page.goto(`${BASE}/traffic.html?seed=7&autocal=1&lang=en`);
+await page.waitForFunction(() => window.__traffic && window.__traffic.calibration === "auto" && window.__traffic.stats.measured >= 4, null, { timeout: 900000, polling: 1000 });
+const sa = await page.evaluate(() => window.__traffic);
+console.log(`     automatic calibration (simulator): speed error ${(sa.stats.speedError * 100).toFixed(2)}% over ${sa.stats.measured} vehicles, checks ${JSON.stringify(sa.autocal.checks)}`);
+check(errors.length === 0, "automatic calibration in the simulator runs without errors" + (errors.length ? ": " + errors.join(" | ") : ""));
+check(sa.stats.speedError < 0.05, `automatic calibration: speed error < 5% (${(sa.stats.speedError * 100).toFixed(2)}%)`);
+
 // real footage: no ground truth, so check that speeds are plausible for a freeway
 errors.length = 0;
 await page.goto(`${BASE}/traffic.html?src=video&det=classic&lang=en`);
@@ -90,6 +99,33 @@ check(errors.length === 0, "live source runs without errors" + (errors.length ? 
 check(lv.moved.value === false && lv.streamOk === true, "live source: camera not moved, stream ok");
 check(lmph > 45 && lmph < 80, `live median speed is plausible (${lmph.toFixed(1)} mph)`);
 check(lv.stats.tracks >= lv.stats.measured && lv.mediaSeconds > 5, "live source counts tracks and analysed seconds");
+
+// automatic calibration on the same clip: the registry points and the bundled background are
+// ignored. The clip is calibrated on its first pass and measured on a second one. The geometry is
+// compared with the hand calibration directly (its 3 dash cycles and its lane, measured through
+// the automatic one). Speeds are only checked for plausibility: on a 30 s clip the two passes
+// time different vehicles, and their medians differ by up to 13% with the same geometry
+errors.length = 0;
+await page.goto(`${BASE}/traffic.html?src=live&cam=test-i495&video=media/i495.webm&det=classic&autocal=1&lang=en`);
+await page.waitForFunction(() => {
+  const t = window.__traffic, v = document.querySelector("video");
+  if (t && t.calibration === "auto" && v && v.currentTime < 5) window.__replayed = true;
+  return window.__replayed && v.ended;
+}, null, { timeout: 900000, polling: 500 });
+const ac = await page.evaluate(() => window.__traffic);
+const amph = ac.stats.medianSpeed / 0.44704;
+{
+  const { homography, applyHomography } = await import("../src/traffic/vision.js");
+  const L = ac.calibrationPoints.cycles * ac.calibrationPoints.dashCycleM, m = ac.calibrationPoints.laneM;
+  const H = homography(ac.calibrationPoints.points, [[0, 0], [m, 0], [m, L], [0, L]]);
+  const hand = [[620, 482], [727.5, 481], [540.5, 347], [487.5, 347]].map(([x, y]) => applyHomography(H, x, y)); // cameras.json test-i495
+  const dist = (a, b) => Math.hypot(a[0] - b[0], a[1] - b[1]);
+  const along = (dist(hand[0], hand[3]) + dist(hand[1], hand[2])) / 2, across = dist(hand[0], hand[1]);
+  console.log(`     automatic calibration (test camera): hand 36.58 m → ${along.toFixed(2)} m, lane 3.66 m → ${across.toFixed(2)} m; median ${amph.toFixed(1)} mph (${ac.stats.measured}) vs ${lmph.toFixed(1)} by hand; checks ${JSON.stringify(ac.autocal.checks)}`);
+  check(errors.length === 0, "automatic calibration runs without errors" + (errors.length ? ": " + errors.join(" | ") : ""));
+  check(Math.abs(along / 36.576 - 1) < 0.04 && Math.abs(across / 3.6576 - 1) < 0.04, `automatic calibration agrees with the hand calibration within 4% (${along.toFixed(2)} m, ${across.toFixed(2)} m)`);
+  check(ac.stats.measured >= 3 && amph > 45 && amph < 80, `automatic calibration measures plausible speeds (${amph.toFixed(1)} mph over ${ac.stats.measured})`);
+}
 if (SHOTS) await page.screenshot({ path: `${SHOTS}/traffic-live.png` });
 
 // the neural network detector, forced (a slow machine would otherwise fall back): the recording is
@@ -119,7 +155,7 @@ await page.waitForFunction(() => window.__traffic && window.__traffic.mode === "
 await page.waitForTimeout(10000);
 const mv = await page.evaluate(() => window.__traffic);
 check(mv.moved.reason === "size" && mv.moved.ever && mv.stats.measured === 0 && mv.mediaSeconds === 0, `size mismatch counts as moved and measures nothing (${mv.moved.reason}, ${mv.stats.measured})`);
-check(mv.notice === "camSize" && mv.shown > 5, `while not measuring, the notice names the reason and the live picture keeps updating (${mv.notice}, shown ${mv.shown?.toFixed(1)} s)`);
+check(mv.notice === "calibrating" && mv.calibration === "calibrating" && mv.shown > 5, `an unknown view starts calibrating itself, says so, and the live picture keeps updating (${mv.notice}, shown ${mv.shown?.toFixed(1)} s)`);
 
 // a camera whose reference thumbnail cannot be loaded must not measure blind
 errors.length = 0;

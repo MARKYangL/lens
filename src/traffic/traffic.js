@@ -4,11 +4,12 @@
  *   real footage a fixed camera over a real freeway, calibrated with a homography from 4 points
  * GPU motion detection → tracking → speed (and lane, plate in the simulation) → overlay and log.
  */
-import { createHighway, CAMERA, project, groundZ, groundX, ZONE, DOUBLE_LINE_X, LANE_W, MPH, PLATE_FONT } from "./scene.js";
+import { createHighway, CAMERA, project, groundZ, groundX, ZONE, DASH_CYCLE, DOUBLE_LINE_X, LANE_W, MPH, PLATE_FONT } from "./scene.js";
 import { createDetector } from "./detector.js";
 import { components, createTracker, createAnalyzer, iou, readPlate, normalizeGlyph, homography, applyHomography, fitResidual, roadBlobs, stationary, splitTall, DIGITS, LETTERS } from "./vision.js";
 import { T_STRINGS } from "./strings.js";
 import { nextRate, parseCameras, viewCheck, blankFrame, isNight, wrongWay, refSize } from "./live.js";
+import { autoCalibrate } from "./autocal.js";
 import { detectLang } from "../i18n.js";
 
 const $ = (s) => document.querySelector(s);
@@ -158,6 +159,95 @@ if (!det) {
 }
 
 let scene, video, tracker, analyzer, templates, records, log, stats;
+
+/* ---------------- automatic calibration ---------------- */
+// A live camera turned to another preset (or a feed of another size) calibrates itself from the
+// empty road and the traffic (see autocal.js): AUTO.first seconds of tracks, retried at AUTO.retry,
+// then after AUTO.wait or when the view changes. ?autocal=1 ignores the registry calibration (tests,
+// and the simulator scored against ground truth).
+const AUTO = { first: 60, retry: [120, 180], wait: 600, minBoxes: 5, presets: 3 };
+const auto = { forced: params.get("autocal") === "1", phase: null, since: 0, attempt: 0, retryAt: 0, tracker: null, boxes: new Map(), last: null, failThumb: null };
+/** Where the calibration in use comes from: "registry" | "auto" | "calibrating" | null (hand or simulator). */
+let calSource = null, calKey = null, flow = null;
+const calibration = () => (auto.phase === "calibrating" ? "calibrating" : calSource);
+const PRESET_KEY = "lens.presets";
+const b64 = (a) => btoa(String.fromCharCode(...a));
+const unb64 = (s) => Uint8Array.from(atob(s), (c) => c.charCodeAt(0));
+/** Calibrations learned for a camera, newest first: { size, ref (gray thumbnail), refSize, cal, flow }. */
+let presetCache = null;
+function learnedPresets(id) {
+  if (presetCache && presetCache.id === id) return presetCache.list;
+  let list = [];
+  try { list = (JSON.parse(localStorage.getItem(PRESET_KEY) || "{}")[id] || []).map((p) => ({ ...p, ref: unb64(p.ref) })); } catch { /* blocked */ }
+  presetCache = { id, list };
+  return list;
+}
+function savePreset(id, p) {
+  try {
+    const all = JSON.parse(localStorage.getItem(PRESET_KEY) || "{}");
+    all[id] = [{ ...p, ref: b64(p.ref) }, ...(all[id] || [])].slice(0, AUTO.presets);
+    localStorage.setItem(PRESET_KEY, JSON.stringify(all));
+    presetCache = null;
+  } catch { /* storage full or blocked: the calibration still applies to this visit */ }
+}
+function startAuto(t) {
+  Object.assign(auto, { phase: "calibrating", since: t, attempt: 0, tracker: createTracker(), boxes: new Map() });
+}
+function stopAuto() { auto.phase = null; auto.tracker = null; auto.boxes = new Map(); }
+/** One frame while calibrating: vehicles are tracked, nothing is measured. */
+function calibratingFrame(t, source) {
+  const mask = det.process(source);
+  if (!det.ready) return;
+  const blobs = components(mask, det.maskWidth, det.maskHeight, state.mode === "sim" ? 40 : 12);
+  for (const tr of auto.tracker.update(blobs, t).tracks) {
+    if (tr.missed) continue;
+    let b = auto.boxes.get(tr.id);
+    if (!b) auto.boxes.set(tr.id, (b = []));
+    b.push({ ...toCam(tr.box), t });
+  }
+  const due = [AUTO.first, ...AUTO.retry][auto.attempt];
+  if (t - auto.since >= due) tryAutoCalibration(t, source);
+}
+/** A recording that ends while calibrating: calibrate from what it showed, then play it again to measure. */
+function recordingEnded(v) {
+  if (v !== video || state.mode !== "live" || auto.phase !== "calibrating") return;
+  tryAutoCalibration(v.currentTime, v, true);
+  if (calSource === "auto") { v.currentTime = 0; v.play().catch(() => {}); }
+}
+function tryAutoCalibration(t, source, last = false) {
+  const tracks = [...auto.boxes.values()].filter((b) => b.length >= AUTO.minBoxes).map((boxes) => ({ boxes }));
+  const laneM = state.mode === "sim" ? LANE_W : cam.laneM, cycleM = state.mode === "sim" ? DASH_CYCLE : cam.dashCycleM;
+  const gray = det.readBackground();
+  if (debugOn) window.__autocalInput = { gray: Array.from(gray), w: W(), h: Hh(), tracks, laneM, cycleM };
+  let res;
+  for (let i = 0; i < 3 && !(res && res.ok); i++) res = autoCalibrate({ gray, w: W(), h: Hh(), tracks, laneM, cycleM }); // a few random draws
+  auto.attempt++;
+  auto.last = { ok: res.ok, reason: res.reason || null, checks: res.checks, attempts: auto.attempt };
+  dbg(`automatic calibration ${auto.attempt}: ${res.ok ? "ok" : res.reason} ${JSON.stringify(res.checks)}`);
+  if (res.ok) {
+    stopAuto();
+    calSource = "auto"; calKey = `auto:${Date.now()}`; flow = res.flow;
+    useCalibration(res.cal);
+    useExtraRoads([]);
+    if (state.mode === "live") {
+      const [rw, rh] = refSize(cam);
+      const ref = grayThumb(source, rw, rh);
+      autoRef = { key: calKey, size: [W(), Hh()], refSize: [rw, rh], ref, cal: res.cal, flow: res.flow };
+      if (!(auto.forced && videoParam)) savePreset(cam.id, autoRef); // a test recording teaches nothing to keep
+      live.moved = { value: false, reason: null, score: null, ever: true };
+      live.checked = true;
+      live.nextCheck = t + 30;
+    }
+    resetAnalysis(true);
+  } else if (last || auto.attempt > AUTO.retry.length) {
+    // three attempts failed: wait, unless the view changes
+    stopAuto();
+    auto.phase = "waiting"; auto.retryAt = t + AUTO.wait;
+    if (state.mode === "live") { const [rw, rh] = refSize(cam); auto.failThumb = grayThumb(source, rw, rh); }
+  }
+}
+/** The view the last automatic calibration was made on (also tried when localStorage is blocked). */
+let autoRef = null;
 const W = () => det.width, Hh = () => det.height;
 
 // the vehicle detector for real footage (see "neural network detector" below)
@@ -173,12 +263,12 @@ const analysing = () => (real() && nnState !== "off" ? nnState === "on" : det.re
  *  previous log and results stay on screen until the new pass produces its own. */
 let stalePass = false;
 // ?debug=1: the pipeline's state, for diagnosing on a page
-if (params.get("debug") === "1") window.__lensDebug = () => ({ tracker, analyzer, records, nnState, nnMs });
+if (params.get("debug") === "1") window.__lensDebug = () => ({ tracker, analyzer, records, nnState, nnMs, cal });
 function resetAnalysis(keepLog = false) {
   stalePass = keepLog;
   nnGen++; nnSince = Infinity; // a detection still running belongs to the previous pass
   tracker = createTracker(nnTracking() ? { predict: true, maxMissed: 4 } : {});
-  analyzer = state.mode === "sim"
+  analyzer = simGeometry()
     ? createAnalyzer({ groundZ, groundX, zone: ZONE, doubleLineX: DOUBLE_LINE_X, frameH: CAMERA.H, scale: det.scale })
     : createAnalyzer({ toRoad: (x, y) => applyHomography(cal.H, x, y), zone: cal.zone, frameH: Hh(), frameW: W(), scale: det.scale, minSamples: nnTracking() ? 3 : 5 });
   records = new Map(); // track id → everything we know about the vehicle
@@ -194,8 +284,13 @@ function newScene() {
   scene = createHighway({ seed: state.seed });
   det.resize(CAMERA.W, CAMERA.H);
   setOverlaySize(CAMERA.W, CAMERA.H);
+  calSource = null; flow = null; stopAuto(); auto.last = null;
+  if (auto.forced) startAuto(0);
   resetAnalysis();
 }
+/** The simulator measures with its own camera model unless it calibrated itself (?autocal=1). */
+const simGeometry = () => state.mode === "sim" && calSource !== "auto";
+const simZone = () => (calSource === "auto" ? cal.zone : ZONE);
 
 function setOverlaySize(w, h) {
   overlay.width = w; overlay.height = h;
@@ -217,7 +312,7 @@ function dbg(msg) {
   }
   el.textContent += `${(performance.now() / 1000).toFixed(1)}s ${msg}\n`;
 }
-const BUILD = "2026-12-10c"; // shown in ?debug=1, to tell a cached script from the current one
+const BUILD = "2026-12-10d"; // shown in ?debug=1, to tell a cached script from the current one
 if (debugOn) queueMicrotask(() => dbg("build " + BUILD));
 const hostBox = document.createElement("div"); // keeps the video in the document: iOS will not decode a detached one
 hostBox.style.cssText = "position:fixed;width:1px;height:1px;opacity:0;pointer-events:none;overflow:hidden;left:0;top:0";
@@ -287,6 +382,8 @@ function setMode(mode, { clip = true } = {}) {
   det.options.shadows = det.options.jitter = mode !== "sim";
   det.options.close = mode !== "sim" ? 2 : 3;
   state.limitMph = mode === "video" ? CLIP.limitMph : 65;
+  if (mode !== "live") { stopAuto(); calSource = calKey = flow = null; }
+  if (mode === "video" && calBase !== CLIP) useCalibration(CLIP);
   $("#limit").value = state.limitMph;
   $("#error").hidden = true;
   if (mode === "sim") {
@@ -319,6 +416,8 @@ async function startLive(id) {
   sel.replaceChildren(...list.filter((c) => c.stream || c.id === pick.id).map((c) => new Option(c.name, c.id, false, c.id === pick.id)));
   useCalibration(cam);
   useExtraRoads(cam.roads);
+  stopAuto(); auto.last = null; autoRef = null;
+  [calSource, calKey, flow] = auto.forced ? [null, null, null] : ["registry", "registry", cam.flow];
   state.limitMph = cam.postedMph; // the slider shows the posted limit; speeding is OVER_LIMIT_MPH above it
   $("#limit").value = Math.min(85, Math.max(50, state.limitMph));
   showLimit();
@@ -333,41 +432,80 @@ async function startLive(id) {
     .then((b) => { if (cam !== pick) return; if (b.byteLength !== rw * rh) throw new Error("size"); camRef = new Uint8Array(b); })
     .catch(() => { if (cam === pick) live.moved = { value: true, reason: "reference", score: null, ever: true }; });
   applyLang();
-  if (videoParam) loadVideo(videoParam, null, { loop: false });
+  if (videoParam) { loadVideo(videoParam, null, { loop: false }); const v = video; v.addEventListener("ended", () => recordingEnded(v)); }
   else if (cam.stream) loadVideo(cam.stream, null, { loop: false, hlsStream: true });
   else showError("liveError");
 }
 
 /** The notice shown while a live camera is not measured: each reason says what actually happened. */
 const NOTICE = { size: "camSize", reference: "camRef", blank: "camBlank", scene: "camMoved" };
-const notice = () => (live.moved.value ? NOTICE[live.moved.reason] || "camMoved" : null);
+const notice = () => (auto.phase === "calibrating" ? "calibrating" : live.moved.value ? NOTICE[live.moved.reason] || "camMoved" : null);
 
-/** Has the pan-tilt-zoom camera been turned away from its calibrated view? Wrong size counts too. */
+/** A frame scaled to a w × h gray thumbnail, as the reference views are stored. */
 const thumb = document.createElement("canvas");
+function grayThumb(v, w, h) {
+  thumb.width = w; thumb.height = h;
+  const x = thumb.getContext("2d", { willReadFrequently: true });
+  x.drawImage(v, 0, 0, w, h);
+  const d = x.getImageData(0, 0, w, h).data, g = new Uint8Array(w * h);
+  for (let i = 0; i < g.length; i++) g[i] = (d[i * 4] * 77 + d[i * 4 + 1] * 150 + d[i * 4 + 2] * 29) >> 8;
+  return g;
+}
+
+/** The views this camera is known in: the registry's first (it wins), then the learned ones. */
+function knownViews() {
+  const views = [];
+  if (camRef && !auto.forced) views.push({ source: "registry", key: "registry", ref: camRef, refSize: refSize(cam), size: cam.size, cal: cam, flow: cam.flow, roads: cam.roads });
+  const learned = [...learnedPresets(cam.id)];
+  if (autoRef && !learned.some((p) => p.key === autoRef.key)) learned.unshift(autoRef);
+  for (const p of learned) views.push({ source: "auto", ...p });
+  return views;
+}
+function useView(view) {
+  if (calKey === view.key) return;
+  stopAuto();
+  calSource = view.source; calKey = view.key; flow = view.flow || null;
+  useCalibration(view.cal);
+  useExtraRoads(view.roads);
+  resetAnalysis(true);
+}
+
+/** Is the pan-tilt-zoom camera in one of its known views? Wrong size counts as another view. */
 function checkView(v) {
-  let moved = live.moved;
   // a pixel of rounding is normal (display aspect), a different encoder resolution is not
   const off = (a, b) => Math.abs(a - b) > 0.02 * b;
-  if (off(v.videoWidth, cam.size[0]) || off(v.videoHeight, cam.size[1])) moved = { value: true, reason: "size", score: null };
-  else if (camRef) {
-    const [rw, rh] = refSize(cam);
-    thumb.width = rw; thumb.height = rh;
-    const x = thumb.getContext("2d", { willReadFrequently: true });
-    x.drawImage(v, 0, 0, rw, rh);
-    const d = x.getImageData(0, 0, rw, rh).data, g = new Uint8Array(rw * rh);
-    for (let i = 0; i < g.length; i++) g[i] = (d[i * 4] * 77 + d[i * 4 + 1] * 150 + d[i * 4 + 2] * 29) >> 8;
-    if (blankFrame(g)) moved = { value: true, reason: "blank", score: null }; // the browser hides the pixels: nothing to check
-    else {
-      const c = viewCheck(camRef, g, rw, rh);
-      live.night = det.options.night = isNight(g); // headlight glow is light, not vehicles
-      moved = { value: c.moved, reason: c.moved ? "scene" : null, score: c.score };
-    }
-  } else return; // reference not loaded yet (or failed: then moved stays "reference"); check again on the next frame
-  if (moved.value && !live.moved.value) resetAnalysis(true);
+  if (!camRef && !auto.forced && live.moved.reason !== "reference") return; // reference still loading: check on the next frame
+  const t = v.currentTime || 0;
+  let moved = null, match = null;
+  for (const view of knownViews()) {
+    if (off(v.videoWidth, view.size[0]) || off(v.videoHeight, view.size[1])) { moved = moved || { value: true, reason: "size", score: null }; continue; }
+    const g = grayThumb(v, ...view.refSize);
+    if (blankFrame(g)) { moved = { value: true, reason: "blank", score: null }; break; } // the browser hides the pixels: nothing to check
+    live.night = det.options.night = isNight(g); // headlight glow is light, not vehicles
+    const c = viewCheck(view.ref, g, ...view.refSize);
+    if (!c.moved) { moved = { value: false, reason: null, score: c.score }; match = view; break; }
+    if (!moved || moved.reason === "size") moved = { value: true, reason: "scene", score: c.score };
+  }
+  if (!moved) {
+    if (!auto.forced) return; // no reference (moved stays "reference"): never measure blind
+    const g = grayThumb(v, ...refSize(cam)); // forced calibration with nothing learned yet
+    live.night = det.options.night = isNight(g);
+    moved = blankFrame(g) ? { value: true, reason: "blank", score: null } : { value: true, reason: "scene", score: null };
+  }
+  if (match) useView(match);
+  else if (moved.value && !live.moved.value) resetAnalysis(true);
   live.moved = { ...moved, ever: live.moved.ever || moved.value };
   live.checked = true;
   // a blank picture is often a decoder still warming up (black first frames): look again soon
-  live.nextCheck = (v.currentTime || 0) + (moved.reason === "blank" ? 2 : 30);
+  live.nextCheck = t + (moved.reason === "blank" ? 2 : 30);
+  // an unknown view: calibrate it (not a blank picture or a missing reference)
+  if (moved.value && (moved.reason === "scene" || moved.reason === "size")) {
+    if (auto.phase === "waiting") {
+      const [rw, rh] = refSize(cam);
+      const changed = auto.failThumb && viewCheck(auto.failThumb, grayThumb(v, rw, rh), rw, rh).moved;
+      if (changed || t >= auto.retryAt) startAuto(t);
+    } else if (auto.phase !== "calibrating") startAuto(t);
+  }
 }
 
 /* ---------------- per-vehicle bookkeeping ---------------- */
@@ -439,7 +577,11 @@ function frame(now) {
   if (state.mode === "sim") {
     const dt = lastWall == null ? 1 / 60 : Math.min(1 / 30, wall - lastWall); // slow motion rather than skipped frames
     if (lastWall != null) fps = fps * 0.9 + (1 / Math.max(1e-3, wall - lastWall)) * 0.1;
-    if (!state.paused) { scene.advance(dt); analyse(scene.time(), scene.el); }
+    if (!state.paused) {
+      scene.advance(dt);
+      if (auto.phase === "calibrating") { calibratingFrame(scene.time(), scene.el); updateStats(scene.time()); }
+      else analyse(scene.time(), scene.el);
+    }
   }
   lastWall = wall;
   det.present(state.view);
@@ -488,6 +630,12 @@ function onVideoFrame(v, t, presented) {
   else if (lastMedia != null && !liveStream() && !(real() && nnState !== "off")) setRate(nextRate(v.playbackRate, adv, srcFps));
   lastMedia = t;
   lastPresented = presented;
+  if (state.mode === "live" && auto.phase === "calibrating") {
+    calibratingFrame(t, v);
+    live.shown = t;
+    publishLive(t);
+    return;
+  }
   if (state.mode === "live" && (live.moved.value || !live.checked)) {
     // not (yet) the calibrated view: measure nothing, but keep showing the picture so a viewer can see why
     det.show(v);
@@ -540,7 +688,7 @@ function track(t, blobs, source) {
     if (state.mode === "sim") {
       vote(r, cam);
       const truth = truthOf(r);
-      if (truth && s.z >= ZONE.start && s.z <= ZONE.end) r.gtV.push(truth.v);
+      if (truth && s.z >= simZone().start && s.z <= simZone().end) r.gtV.push(truth.v);
       // read the plate while the vehicle is close; keep the most confident reading
       if (r.near == null && s.firstZ != null) r.near = s.firstZ < 20;
       if (!r.plateDone && s.z != null && s.samples.at(-1)?.t === t) {
@@ -565,7 +713,7 @@ function track(t, blobs, source) {
     if (e.type === "pass") r.passed = true;
     else if (e.type === "speed") {
       // a one-way roadway: a vehicle "driving the other way" is a glare or a mis-joined track
-      if (state.mode === "live" && wrongWay(cam.flow, r.dir)) { r.passed = false; continue; }
+      if (state.mode === "live" && wrongWay(flow, r.dir)) { r.passed = false; continue; }
       r.speed = e.speed;
       if (e.speed > speedingMph() * MPH) addViolation(r, "speeding", e.speed);
     } else if (e.type === "lane") {
@@ -764,7 +912,12 @@ function drawOverlay() {
   x.textBaseline = "alphabetic";
   // a live camera's calibration is fixed (cameras.json): no zone lines or handles over the picture.
   // A clip is calibrated by hand, so it shows the zone and the draggable points.
-  if (state.mode === "sim") drawZoneSim(x); else if (state.mode === "video") drawZoneVideo(x, Math.max(0.8, k));
+  if (simGeometry()) drawZoneSim(x); else if (state.mode === "video") drawZoneVideo(x, Math.max(0.8, k));
+  if (auto.phase === "calibrating") {
+    const now = state.mode === "sim" ? scene.time() : video ? video.currentTime : auto.since;
+    label(x, tr("calibrating").replace("{n}", Math.max(0, Math.round(now - auto.since))), 16, 40 * k + 10, "rgba(255,159,10,.92)", "#000");
+    return;
+  }
   if (state.mode === "live" && live.moved.value) {
     label(x, tr(notice()), 16, 40 * k + 10, "rgba(255,59,48,.92)", "#fff");
     return;
@@ -779,7 +932,7 @@ function drawOverlay() {
     return;
   }
   const limit = state.limitMph * MPH;
-  const roads = [{ tracker, analyzer, records, zone: state.mode === "sim" ? ZONE : cal.zone }, ...(real() ? extras.filter((e) => e.tracker).map((e) => ({ ...e, extra: true })) : [])];
+  const roads = [{ tracker, analyzer, records, zone: state.mode === "sim" ? simZone() : cal.zone }, ...(real() ? extras.filter((e) => e.tracker).map((e) => ({ ...e, extra: true })) : [])];
   const nn = nnTracking(), now = video ? video.currentTime : null; // network boxes: drawn where the vehicle is now
   for (const { tracker, analyzer, records, zone, extra } of roads) for (const t of tracker.tracks) {
     if (t.missed || t.age < (nn ? 2 : 3)) continue;
@@ -797,7 +950,7 @@ function drawOverlay() {
     const text = [`#${t.id}`, speed != null ? fmtSpeed(speed) : null, r.plate].filter(Boolean).join("  ");
     label(x, text, b.x0 - 1, b.y0 - 4, bad ? "rgba(255,59,48,.92)" : "rgba(0,0,0,.55)", "#fff");
   }
-  label(x, `${fps.toFixed(0)} fps` + (nnTracking() && nnMs != null ? `  ·  NN${net && net.backend === "cpu" ? " CPU" : ""} ${nnMs.toFixed(0)} ms` + (liveStream() && nnHz != null ? ` ${nnHz.toFixed(0)}/s` : "") : "") + (real() && video && video.playbackRate < 0.99 ? `  ·  ${video.playbackRate.toFixed(2)}×` : ""), 12, oh - 14);
+  label(x, `${fps.toFixed(0)} fps` + (nnTracking() && nnMs != null ? `  ·  NN${net && net.backend === "cpu" ? " CPU" : ""} ${nnMs.toFixed(0)} ms` + (liveStream() && nnHz != null ? ` ${nnHz.toFixed(0)}/s` : "") : "") + (real() && video && video.playbackRate < 0.99 ? `  ·  ${video.playbackRate.toFixed(2)}×` : "") + (calSource === "auto" ? `  ·  ${tr("autoCal")}` : ""), 12, oh - 14);
 }
 
 /* ---------------- calibration handles (real footage) ---------------- */
@@ -842,7 +995,7 @@ function updateStats(t) {
   }
   stats = { measured, speedError: measured ? speedErr / measured : null, plates, platesOk, crossTruth, crossCaught, violations: viol };
   window.__traffic = {
-    mode: "sim", stats, seed: state.seed, time: t,
+    mode: "sim", stats, seed: state.seed, time: t, calibration: calibration(), autocal: auto.last,
     // per-vehicle details, for tests and debugging
     vehicles: () => [...records.values()].map((r) => {
       const tt = r.truth || truthOf(r);
@@ -881,7 +1034,7 @@ function updateVideoStats(t) {
 /** window.__traffic for a live camera: read by the collector, which keeps only these numbers. */
 function publishLive(t, measured = [...records.values()].filter((r) => r.speed != null)) {
   window.__traffic = {
-    mode: "live", cam: cam.id, detector: detectorName(), time: t, mediaSeconds: live.seconds, streamOk: live.ok, moved: { ...live.moved }, notice: notice(), shown: live.shown, night: live.night,
+    mode: "live", cam: cam.id, detector: detectorName(), time: t, calibration: calibration(), autocal: auto.last, calibrationPoints: { points: cal.points, cycles: cal.cycles, dashCycleM: cal.cycleM, laneM: cal.laneM }, mediaSeconds: live.seconds, streamOk: live.ok, moved: { ...live.moved }, notice: notice(), shown: live.shown, night: live.night,
     stats: stats || { tracks: 0, measured: 0, meanSpeed: null, medianSpeed: null, towards: 0, away: 0, violations: 0 },
     vehicles: () => measured.map((r) => ({ id: r.id, speed: r.speed, dir: r.dir })),
     // a view check on the current frame, for the collector at the end of its window (a turn in
