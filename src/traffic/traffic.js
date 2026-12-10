@@ -109,6 +109,7 @@ function applyLang() {
   $("#reset").textContent = tr({ sim: "reset", video: "restart", live: "reconnect" }[state.mode]);
   $("#log-empty").textContent = tr(real() ? "logEmptyVideo" : "logEmpty");
   if (cam) $("#cam-name").textContent = `${cam.route} · ${cam.place}` + (cam.district ? ` · Caltrans D${cam.district}` : "");
+  renderHourly();
   showLimit();
   renderLog();
 }
@@ -329,7 +330,7 @@ function dbg(msg) {
   }
   el.textContent += `${(performance.now() / 1000).toFixed(1)}s ${msg}\n`;
 }
-const BUILD = "2026-12-10f"; // shown in ?debug=1, to tell a cached script from the current one
+const BUILD = "2026-12-10g"; // shown in ?debug=1, to tell a cached script from the current one
 if (debugOn) queueMicrotask(() => dbg("build " + BUILD));
 const hostBox = document.createElement("div"); // keeps the video in the document: iOS will not decode a detached one
 hostBox.style.cssText = "position:fixed;width:1px;height:1px;opacity:0;pointer-events:none;overflow:hidden;left:0;top:0";
@@ -458,6 +459,28 @@ async function startLive(id) {
   if (videoParam) { loadVideo(videoParam, null, { loop: false }); const v = video; v.addEventListener("ended", () => recordingEnded(v)); }
   else if (cam.stream) loadVideo(cam.stream, null, { loop: false, hlsStream: true });
   else showError("liveError");
+}
+
+/*
+ * Hourly results from Traffic Watch (published next to Lens on the same site): measured on a server
+ * every hour whether or not anyone has this page open, so a visitor sees numbers at once. The live
+ * analysis on the picture only runs while the page is open and visible.
+ */
+const TW = "../traffic-watch/";
+let hourly = null; // the summary, once loaded
+fetch(`${TW}data/summary.json`, { cache: "no-cache" }).then((r) => (r.ok ? r.json() : null)).catch(() => null)
+  .then((j) => { hourly = j && j.cams ? j : null; renderHourly(); });
+function renderHourly() {
+  const box = $("#hourly"), c = hourly && cam ? hourly.cams[cam.id] : null, last = c && c.latest;
+  box.hidden = !last;
+  if (!last) return;
+  const when = new Date(last.t).toLocaleString(state.lang === "zh" ? "zh-CN" : "en-US", { month: "short", day: "numeric", hour: "numeric", minute: "2-digit" });
+  const line = last.status === "ok" && last.speedMph
+    ? tr("hourlyOk").replace("{p50}", `<b>${last.speedMph.p50} mph</b>`).replace("{n}", last.vehicles)
+    : tr("hourlySkip").replace("{why}", tr("skip_" + (last.reason || "error")));
+  const week = c.last7 && c.last7.p50Median != null ? ` · ${tr("hourly7").replace("{m}", `<b>${c.last7.p50Median} mph</b>`)}` : "";
+  const head = state.lang === "zh" ? `${tr("hourlyTitle")}（${when}）：` : `${tr("hourlyTitle")} (${when}): `;
+  box.innerHTML = `<div>${head}${line}${week} · <a href="${TW}#/cam/${encodeURIComponent(cam.id)}" target="_blank" rel="noopener">${tr("hourlyDash")} ↗</a></div><div class="note">${tr("hourlyNote")}</div>`;
 }
 
 /** The notice shown while a live camera is not measured: each reason says what actually happened. */

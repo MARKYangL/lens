@@ -19,6 +19,11 @@ page.on("pageerror", (e) => errors.push(e.message));
 page.on("console", (m) => m.type() === "error" && errors.push(m.text()));
 // the views Traffic Watch has learned, loaded by default from the same site (not served here)
 await page.route("**/traffic-watch/data/presets.json", (r) => r.fulfill({ status: 200, contentType: "application/json", body: "{}" }));
+// and its hourly results, shown under a live camera at once (a made-up summary for the test camera)
+await page.route("**/traffic-watch/data/summary.json", (r) => r.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify({
+  updated: "2026-12-10T22:17:00.000Z",
+  cams: { "test-i495": { latest: { t: "2026-12-10T22:17:00.000Z", status: "ok", reason: null, vehicles: 85, speedMph: { p50: 61.3 } }, last7: { p50Median: 63.2 } } },
+}) }));
 
 let failed = false;
 const check = (ok, msg) => { console.log(`${ok ? "ok  " : "FAIL"} ${msg}`); if (!ok) failed = true; };
@@ -101,12 +106,17 @@ check(errors.length === 0, "live source runs without errors" + (errors.length ? 
 check(lv.moved.value === false && lv.streamOk === true, "live source: camera not moved, stream ok");
 check(lmph > 45 && lmph < 80, `live median speed is plausible (${lmph.toFixed(1)} mph)`);
 check(lv.stats.tracks >= lv.stats.measured && lv.mediaSeconds > 5, "live source counts tracks and analysed seconds");
+{
+  const hourly = page.locator("#hourly");
+  const txt = (await hourly.isVisible()) ? await hourly.textContent() : "";
+  check(/61\.3 mph/.test(txt) && /85 vehicles/.test(txt) && /63\.2 mph/.test(txt), `the camera's hourly results from Traffic Watch are shown without waiting (${txt.slice(0, 120)})`);
+}
 
 // automatic calibration on the same clip: the registry points and the bundled background are
 // ignored. The clip is calibrated on its first pass and measured on a second one. The geometry is
 // compared with the hand calibration directly (its 3 dash cycles and its lane, measured through
 // the automatic one). Speeds are only checked for plausibility: on a 30 s clip the two passes
-// time different vehicles, and their medians differ by up to 13% with the same geometry
+// time different vehicles (2 to 8 of them), and their medians differ by up to 13% with the same geometry
 errors.length = 0;
 await page.goto(`${BASE}/traffic.html?src=live&cam=test-i495&video=media/i495.webm&det=classic&autocal=1&lang=en`);
 await page.waitForFunction(() => {
@@ -126,7 +136,7 @@ const amph = ac.stats.medianSpeed / 0.44704;
   console.log(`     automatic calibration (test camera): hand 36.58 m → ${along.toFixed(2)} m, lane 3.66 m → ${across.toFixed(2)} m; median ${amph.toFixed(1)} mph (${ac.stats.measured}) vs ${lmph.toFixed(1)} by hand; checks ${JSON.stringify(ac.autocal.checks)}`);
   check(errors.length === 0, "automatic calibration runs without errors" + (errors.length ? ": " + errors.join(" | ") : ""));
   check(Math.abs(along / 36.576 - 1) < 0.04 && Math.abs(across / 3.6576 - 1) < 0.04, `automatic calibration agrees with the hand calibration within 4% (${along.toFixed(2)} m, ${across.toFixed(2)} m)`);
-  check(ac.stats.measured >= 3 && amph > 45 && amph < 80, `automatic calibration measures plausible speeds (${amph.toFixed(1)} mph over ${ac.stats.measured})`);
+  check(ac.stats.measured >= 2 && amph > 45 && amph < 80, `automatic calibration measures plausible speeds (${amph.toFixed(1)} mph over ${ac.stats.measured})`);
   check(ac.calibratedAt === 0 && ac.preset && ac.preset.cal && typeof ac.preset.ref === "string", "the learned view is published for the collector to keep, and the replayed pass measures from the start");
   // handed back with ?presets=, the learned view is recognised at once: no second calibration
   errors.length = 0;
