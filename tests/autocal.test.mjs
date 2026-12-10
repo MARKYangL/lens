@@ -2,7 +2,8 @@
 // and the traffic on it, checked on synthetic pictures and tracks from a known camera.
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { vanishingPoint, ridgeResponse, laneRays, dashScale } from "../src/traffic/autocal.js";
+import { vanishingPoint, ridgeResponse, laneRays, dashScale, autoCalibrate } from "../src/traffic/autocal.js";
+import { applyHomography, homography } from "../src/traffic/vision.js";
 
 /** Deterministic random numbers, so a failing case can be replayed. */
 const rng = (seed) => () => ((seed = (seed * 1103515245 + 12345) & 0x7fffffff) / 0x7fffffff);
@@ -105,4 +106,67 @@ test("a solid line or noise has no dash scale", () => {
   assert.equal(dashScale(solid.profile, solid.s0, 12), null);
   const r = rng(5), noise = Float32Array.from({ length: 800 }, () => r() * 50);
   assert.equal(dashScale(noise, 60, 12), null);
+});
+
+/** Tracks of 1.8 m wide vehicles driving 15 → 70 m along lane centres, as the detector would box them. */
+function synthTracks({ lanes, f = 1500, h = 5, y0 = -60, cx = 640, W = 1280, H = 720, roll = 0, away = true, n = 12 }) {
+  const cr = Math.cos(roll), sr = Math.sin(roll);
+  const rot = (x, y) => { const dx = x - W / 2, dy = y - H / 2; return [W / 2 + dx * cr - dy * sr, H / 2 + dx * sr + dy * cr]; };
+  const p = (X, Z) => rot(cx + (f * X) / Z, y0 + (f * h) / Z);
+  const tracks = [];
+  for (let i = 0; i < n; i++) {
+    const X = lanes[i % lanes.length] + ((i * 0.37) % 0.6) - 0.3, boxes = [];
+    for (let j = 0; j <= 20; j++) {
+      const Z = away ? 15 + j * 2.75 : 70 - j * 2.75;
+      const [xl, yb] = p(X - 0.9, Z), [xr] = p(X + 0.9, Z), [, yt] = p(X, Z, 0);
+      boxes.push({ x0: xl, x1: xr, y0: yb - (f * 1.4) / Z, y1: yb, t: j * 0.1 });
+    }
+    tracks.push({ boxes });
+  }
+  return tracks;
+}
+const SIM_LANES = [-3.7, 0, 3.7];
+/** Road distance between two ground points, through a calibration's homography. */
+const roadDist = (cal, a, b, cam = { f: 1500, h: 5, y0: -60, cx: 640 }) => {
+  const L = cal.cycles * cal.dashCycleM, H = homography(cal.points, [[0, 0], [cal.laneM, 0], [cal.laneM, L], [0, L]]);
+  const img = ([X, Z]) => [cam.cx + (cam.f * X) / Z, cam.y0 + (cam.f * cam.h) / Z];
+  const [u0, v0] = applyHomography(H, ...img(a)), [u1, v1] = applyHomography(H, ...img(b));
+  return Math.hypot(u1 - u0, v1 - v0);
+};
+
+test("automatic calibration of the simulator's road", () => {
+  const W = 1280, H = 720;
+  const r = autoCalibrate({ gray: renderRoad({ lines: SIM_LINES }), w: W, h: H, tracks: synthTracks({ lanes: SIM_LANES }), laneM: 3.7, cycleM: 12 });
+  assert.equal(r.ok, true, JSON.stringify(r.reason) + " " + JSON.stringify(r.checks));
+  assert.equal(r.flow, "away");
+  for (const X of SIM_LANES) {
+    const d = roadDist(r.cal, [X, 20], [X, 60]);
+    assert.ok(Math.abs(d / 40 - 1) < 0.02, `lane ${X}: 40 m measured as ${d.toFixed(2)} m`);
+  }
+});
+
+test("a camera rolled by 4 degrees fails the checks", () => {
+  const W = 1280, H = 720, roll = (4 * Math.PI) / 180;
+  const r = autoCalibrate({ gray: renderRoad({ lines: SIM_LINES, roll }), w: W, h: H, tracks: synthTracks({ lanes: SIM_LANES, roll }), laneM: 3.7, cycleM: 12 });
+  assert.equal(r.ok, false, JSON.stringify(r.checks));
+});
+
+test("a wrong lane width fails the vehicle-width check", () => {
+  const W = 1280, H = 720;
+  const r = autoCalibrate({ gray: renderRoad({ lines: SIM_LINES }), w: W, h: H, tracks: synthTracks({ lanes: SIM_LANES }), laneM: 3.7 * 1.3, cycleM: 12 });
+  assert.equal(r.ok, false);
+  assert.equal(r.reason, "checks");
+});
+
+test("a road without a dashed line gives up", () => {
+  const W = 1280, H = 720, lines = SIM_LINES.map((l) => ({ ...l, dash: null }));
+  const r = autoCalibrate({ gray: renderRoad({ lines }), w: W, h: H, tracks: synthTracks({ lanes: SIM_LANES }), laneM: 3.7, cycleM: 12 });
+  assert.equal(r.ok, false);
+  assert.equal(r.reason, "dashes");
+});
+
+test("too few tracks give up", () => {
+  const W = 1280, H = 720;
+  const r = autoCalibrate({ gray: renderRoad({ lines: SIM_LINES }), w: W, h: H, tracks: synthTracks({ lanes: SIM_LANES, n: 3 }), laneM: 3.7, cycleM: 12 });
+  assert.equal(r.reason, "tracks");
 });
