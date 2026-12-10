@@ -17,6 +17,8 @@ const page = await browser.newPage({ viewport: { width: 1440, height: 1000 } });
 const errors = [];
 page.on("pageerror", (e) => errors.push(e.message));
 page.on("console", (m) => m.type() === "error" && errors.push(m.text()));
+// the views Traffic Watch has learned, loaded by default from the same site (not served here)
+await page.route("**/traffic-watch/data/presets.json", (r) => r.fulfill({ status: 200, contentType: "application/json", body: "{}" }));
 
 let failed = false;
 const check = (ok, msg) => { console.log(`${ok ? "ok  " : "FAIL"} ${msg}`); if (!ok) failed = true; };
@@ -204,6 +206,30 @@ await warm.waitForFunction(() => window.__traffic && window.__traffic.mode === "
 const wm = await warm.evaluate(() => window.__traffic);
 check(wm.moved.ever && wm.time < 15, `black frames while the decoder warms up are re-checked within seconds: measuring from ${wm.time.toFixed(1)} s (was 30+ s)`);
 await warm.close();
+
+// one view check that does not match (light, shadows, a passing truck) is not a moved camera: it
+// is checked again within seconds, and only three misses in a row start a calibration
+errors.length = 0;
+const flick = await browser.newPage();
+await flick.addInitScript(() => {
+  window.__scramble = 0;
+  const get = CanvasRenderingContext2D.prototype.getImageData;
+  CanvasRenderingContext2D.prototype.getImageData = function (...a) {
+    const d = get.apply(this, a);
+    if (this.canvas.width === 160 && window.__scramble > 0) { window.__scramble--; let r = 7; for (let i = 0; i < d.data.length; i++) d.data[i] = (r = (r * 1103515245 + 12345) & 0x7fffffff) & 255; }
+    return d;
+  };
+});
+await flick.goto(`${BASE}/traffic.html?src=live&cam=test-i495&video=media/i495.webm&lang=en`);
+await flick.waitForFunction(() => window.__traffic && window.__traffic.mode === "live" && window.__traffic.mediaSeconds > 1, null, { timeout: 120000, polling: 250 });
+const once = await flick.evaluate(() => { window.__scramble = 1; return window.__traffic.checkNow(); });
+await flick.waitForTimeout(5000);
+const fl = await flick.evaluate(() => window.__traffic);
+check(errors.length === 0 && once.value === false && fl.calibration === "registry" && !fl.moved.ever, `a single mismatched view check neither stops measuring nor starts a calibration (${fl.calibration}, moved ${fl.moved.ever})`);
+await flick.evaluate(() => { window.__scramble = 99; window.__traffic.checkNow(); });
+await flick.waitForFunction(() => window.__traffic.calibration === "calibrating", null, { timeout: 30000, polling: 250 }).catch(() => {});
+check((await flick.evaluate(() => window.__traffic.calibration)) === "calibrating", "a view that keeps not matching starts the automatic calibration");
+await flick.close();
 
 // the collector asks for a last view check when its window ends
 await page.goto(`${BASE}/traffic.html?src=live&cam=test-i495&video=media/i495.webm&lang=en`);

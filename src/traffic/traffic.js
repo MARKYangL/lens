@@ -88,7 +88,7 @@ function useExtraRoads(defs = []) {
 // tests); the camera's calibration and moved check still apply.
 const videoParam = params.get("video");
 let cams = null, cam = null, camRef = null;
-const live = { seconds: 0, calibratedAt: 0, shown: 0, ok: false, nextCheck: 0, checked: false, night: false, moved: { value: false, reason: null, score: null, ever: false } };
+const live = { seconds: 0, calibratedAt: 0, misses: 0, shown: 0, ok: false, nextCheck: 0, checked: false, night: false, moved: { value: false, reason: null, score: null, ever: false } };
 async function loadCameras() {
   if (!cams) cams = parseCameras(await (await fetch("cameras.json")).json());
   return cams;
@@ -165,7 +165,8 @@ let scene, video, tracker, analyzer, templates, records, log, stats;
 // empty road and the traffic (see autocal.js): AUTO.first seconds of tracks, retried at AUTO.retry,
 // then after AUTO.wait or when the view changes. ?autocal=1 ignores the registry calibration (tests,
 // and the simulator scored against ground truth).
-const AUTO = { first: 60, retry: [120, 180], wait: 600, minBoxes: 5, presets: 3 };
+// a busy freeway gives enough straight tracks in half a minute; quieter views get two more tries
+const AUTO = { first: 30, retry: [60, 120], wait: 600, minBoxes: 5, presets: 3 };
 const auto = { forced: params.get("autocal") === "1", phase: null, since: 0, attempt: 0, retryAt: 0, tracker: null, boxes: new Map(), last: null, failThumb: null };
 /** Where the calibration in use comes from: "registry" | "auto" | "calibrating" | null (hand or simulator). */
 let calSource = null, calKey = null, flow = null;
@@ -176,7 +177,9 @@ const unb64 = (s) => Uint8Array.from(atob(s), (c) => c.charCodeAt(0));
 /** Calibrations learned for a camera, newest first: { size, ref (gray thumbnail), refSize, cal, flow }. */
 // ?presets=<url>: learned views kept elsewhere ({ camId: [preset] }, as window.__traffic.preset
 // publishes them), e.g. by a collector whose browser starts empty every run
-const presetsParam = params.get("presets");
+// by default the views Traffic Watch has learned (published next to Lens on the same site), so a
+// visitor rarely waits for a calibration: the hourly collector has usually made it already
+const presetsParam = params.get("presets") || "../traffic-watch/data/presets.json";
 let remotePresets = {}, presetsPending = false;
 let presetCache = null;
 function learnedPresets(id) {
@@ -217,11 +220,15 @@ function calibratingFrame(t, source) {
   const due = [AUTO.first, ...AUTO.retry][auto.attempt];
   if (t - auto.since >= due) tryAutoCalibration(t, source);
 }
-/** A recording that ends while calibrating: calibrate from what it showed, then play it again to measure. */
+/** A recording that ends while calibrating is calibrated from what it showed; one calibrated only in
+ *  its second half is played again from the start, so most of it is measured. */
 function recordingEnded(v) {
-  if (v !== video || state.mode !== "live" || auto.phase !== "calibrating") return;
-  tryAutoCalibration(v.currentTime, v, true);
-  if (calSource === "auto") { live.calibratedAt = 0; v.currentTime = 0; v.play().catch(() => {}); }
+  if (v !== video || state.mode !== "live") return;
+  if (auto.phase === "calibrating") tryAutoCalibration(v.currentTime, v, true);
+  if (calSource === "auto" && live.calibratedAt > (v.duration || 0) / 2) {
+    live.calibratedAt = 0; live.seconds = 0;
+    v.currentTime = 0; v.play().catch(() => {});
+  }
 }
 function tryAutoCalibration(t, source, last = false) {
   const tracks = [...auto.boxes.values()].filter((b) => b.length >= AUTO.minBoxes).map((boxes) => ({ boxes }));
@@ -322,7 +329,7 @@ function dbg(msg) {
   }
   el.textContent += `${(performance.now() / 1000).toFixed(1)}s ${msg}\n`;
 }
-const BUILD = "2026-12-10e"; // shown in ?debug=1, to tell a cached script from the current one
+const BUILD = "2026-12-10f"; // shown in ?debug=1, to tell a cached script from the current one
 if (debugOn) queueMicrotask(() => dbg("build " + BUILD));
 const hostBox = document.createElement("div"); // keeps the video in the document: iOS will not decode a detached one
 hostBox.style.cssText = "position:fixed;width:1px;height:1px;opacity:0;pointer-events:none;overflow:hidden;left:0;top:0";
@@ -431,7 +438,8 @@ async function startLive(id) {
   state.limitMph = cam.postedMph; // the slider shows the posted limit; speeding is OVER_LIMIT_MPH above it
   $("#limit").value = Math.min(85, Math.max(50, state.limitMph));
   showLimit();
-  live.seconds = 0; live.shown = 0; live.ok = false; live.nextCheck = 0; live.calibratedAt = 0;
+  live.seconds = 0; live.shown = 0; live.ok = false; live.nextCheck = 0; live.calibratedAt = 0; live.misses = 0;
+  recentRef.clear();
   if (presetsParam) {
     presetsPending = true;
     fetch(presetsParam).then((r) => (r.ok ? r.json() : {})).catch(() => ({}))
@@ -454,7 +462,7 @@ async function startLive(id) {
 
 /** The notice shown while a live camera is not measured: each reason says what actually happened. */
 const NOTICE = { size: "camSize", reference: "camRef", blank: "camBlank", scene: "camMoved" };
-const notice = () => (auto.phase === "calibrating" ? "calibrating" : live.moved.value ? NOTICE[live.moved.reason] || "camMoved" : null);
+const notice = () => (auto.phase === "calibrating" ? "calibrating" : auto.phase === "waiting" && live.moved.value ? "camAutoFail" : live.moved.value ? NOTICE[live.moved.reason] || "camMoved" : null);
 
 /** A frame scaled to a w × h gray thumbnail, as the reference views are stored. */
 const thumb = document.createElement("canvas");
@@ -486,6 +494,13 @@ function useView(view, t) {
   resetAnalysis(true);
 }
 
+/** A view's thumbnail as confirmed earlier in this visit: the same light and shadows as now, where
+ *  the stored reference may be from another time of day (an unmoved camera then scores lower). */
+const recentRef = new Map();
+/** A mismatch must repeat this many times, RECHECK_S apart, before the view counts as changed:
+ *  light, shadows or a truck across the picture make a single check miss now and then. */
+const MISSES = 3, RECHECK_S = 3;
+
 /** Is the pan-tilt-zoom camera in one of its known views? Wrong size counts as another view. */
 function checkView(v) {
   // a pixel of rounding is normal (display aspect), a different encoder resolution is not
@@ -498,8 +513,10 @@ function checkView(v) {
     const g = grayThumb(v, ...view.refSize);
     if (blankFrame(g)) { moved = { value: true, reason: "blank", score: null }; break; } // the browser hides the pixels: nothing to check
     live.night = det.options.night = isNight(g); // headlight glow is light, not vehicles
-    const c = viewCheck(view.ref, g, ...view.refSize);
-    if (!c.moved) { moved = { value: false, reason: null, score: c.score }; match = view; break; }
+    let c = viewCheck(view.ref, g, ...view.refSize);
+    const recent = recentRef.get(view.key);
+    if (c.moved && recent) { const r = viewCheck(recent, g, ...view.refSize); if (!r.moved) c = r; }
+    if (!c.moved) { moved = { value: false, reason: null, score: c.score }; match = view; recentRef.set(view.key, g); break; }
     if (!moved || moved.reason === "size") moved = { value: true, reason: "scene", score: c.score };
   }
   if (!moved) {
@@ -508,6 +525,11 @@ function checkView(v) {
     live.night = det.options.night = isNight(g);
     moved = blankFrame(g) ? { value: true, reason: "blank", score: null } : { value: true, reason: "scene", score: null };
   }
+  // a first mismatch while measuring (or before the first check passed) is looked at again soon
+  if (moved.reason === "scene" && !live.moved.value && !auto.forced && auto.phase !== "calibrating") {
+    if (++live.misses < MISSES) { live.nextCheck = t + RECHECK_S; return; }
+  }
+  live.misses = 0;
   if (match) useView(match, t);
   else if (moved.value && !live.moved.value) resetAnalysis(true);
   live.moved = { ...moved, ever: live.moved.ever || moved.value };
@@ -930,8 +952,16 @@ function drawOverlay() {
   // A clip is calibrated by hand, so it shows the zone and the draggable points.
   if (simGeometry()) drawZoneSim(x); else if (state.mode === "video") drawZoneVideo(x, Math.max(0.8, k));
   if (auto.phase === "calibrating") {
+    // the vehicles being followed, so the wait visibly does something, and the time to the next try
+    x.strokeStyle = "rgba(255,159,10,.9)";
+    for (const t of auto.tracker ? auto.tracker.tracks : []) {
+      if (t.missed || t.age < 3) continue;
+      const b = toCam(t.box);
+      x.strokeRect(b.x0, b.y0, b.x1 - b.x0, b.y1 - b.y0);
+    }
     const now = state.mode === "sim" ? scene.time() : video ? video.currentTime : auto.since;
-    label(x, tr("calibrating").replace("{n}", Math.max(0, Math.round(now - auto.since))), 16, 40 * k + 10, "rgba(255,159,10,.92)", "#000");
+    const due = [AUTO.first, ...AUTO.retry][auto.attempt] ?? AUTO.first;
+    label(x, tr("calibrating").replace("{n}", Math.max(0, Math.round(due - (now - auto.since)))), 16, 40 * k + 10, "rgba(255,159,10,.92)", "#000");
     return;
   }
   if (state.mode === "live" && live.moved.value) {
