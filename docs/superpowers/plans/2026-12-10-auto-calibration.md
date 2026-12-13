@@ -1,7 +1,5 @@
 # Automatic calibration Implementation Plan
 
-> **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
-
 **Goal:** When a live camera's view matches no calibration, Lens calibrates itself from the empty road and the traffic, checks the result, and measures again, labelled as automatic.
 
 **Architecture:** Pure geometry in a new `src/traffic/autocal.js` (typed arrays in, plain objects out, unit-tested in node on synthetic pictures). `detector.js` gains a background read-back; `traffic.js` gains a "calibrating" state that feeds tracks and the background to `autocal.js` and installs the result through the existing `useCalibration`. Traffic Watch then carries learned presets and a `calibration` field.
