@@ -107,6 +107,23 @@ check(lv.moved.value === false && lv.streamOk === true, "live source: camera not
 check(lmph > 45 && lmph < 80, `live median speed is plausible (${lmph.toFixed(1)} mph)`);
 check(lv.stats.tracks >= lv.stats.measured && lv.mediaSeconds > 5, "live source counts tracks and analysed seconds");
 {
+  // the slider is the speeding threshold: it starts at the posted limit + 10 mph and applies at once
+  const posted = await page.evaluate(async () => (await (await fetch("cameras.json")).json()).cameras.find((c) => c.id === "test-i495").postedMph);
+  const label = await page.locator(".param span[data-t=limit]").textContent();
+  const start = Number(await page.locator("#limit").inputValue());
+  check(label === "Speeding threshold" && start === Math.min(85, Math.max(50, posted + 10)), `the slider is the speeding threshold, starting 10 mph over the posted limit (${label}, ${start} for ${posted})`);
+  const setLimit = (v) => page.evaluate((v) => { const el = document.querySelector("#limit"); el.value = String(v); el.dispatchEvent(new Event("input")); }, v);
+  const speeding = () => page.evaluate(() => [...document.querySelectorAll("#log li")].filter((li) => /Speeding/i.test(li.textContent)).length);
+  const over = (mph) => page.evaluate((mph) => window.__traffic.vehicles().filter((v) => v.speed > mph * 0.44704).length, mph);
+  await setLimit(50);
+  const low = await speeding(), lowWant = await over(50);
+  await setLimit(85);
+  const high = await speeding(), highWant = await over(85);
+  check(lowWant > 0 && low === Math.min(lowWant, 40) && high === highWant, `moving the threshold re-checks vehicles already measured (50 mph: ${low} of ${lowWant}, 85 mph: ${high} of ${highWant})`);
+  const how = await page.locator(".how").innerText();
+  check(/neural network/.test(how) && !/plate OCR|Read the plate/.test(how) && /no plate is read/.test(how), "a live camera's How it works describes the network and says no plate is read");
+}
+{
   const hourly = page.locator("#hourly");
   const txt = (await hourly.isVisible()) ? await hourly.textContent() : "";
   check(/61\.3 mph/.test(txt) && /85 vehicles/.test(txt) && /63\.2 mph/.test(txt), `the camera's hourly results from Traffic Watch are shown without waiting (${txt.slice(0, 120)})`);

@@ -105,9 +105,9 @@
       </div>
 
       <div class="group">
-        <h2 data-t="limit">Speed limit</h2>
-        <div class="param"><span data-t="limit">Speed limit</span><output id="limit-out">65 mph</output>
-          <input type="range" id="limit" min="50" max="85" step="5" value="65" /></div>
+        <h2 data-t="limit">Speeding threshold</h2>
+        <div class="param"><span data-t="limit">Speeding threshold</span><output id="limit-out">65 mph</output>
+          <input type="range" id="limit" min="50" max="85" step="5" value="65" /><small id="limit-note" class="live-only"></small></div>
       </div>
 
       <div class="group">
@@ -137,14 +137,24 @@
 
     <section class="how">
       <h2 data-t="howTitle">How it works</h2>
-      <div class="flow" aria-hidden="true">
+      <div class="flow sim-only" aria-hidden="true">
         <span>frame</span><i>→</i><span class="hl">background · mask · morphology</span><i>→</i><span>components</span><i>→</i><span>tracker</span><i>→</i><span>speed · lane</span><i>→</i><span class="hl2">plate OCR</span>
       </div>
-      <div class="cols">
+      <div class="cols sim-only">
         <article><h3 data-t="how1t"></h3><p data-t="how1"></p></article>
         <article><h3 data-t="how2t"></h3><p data-t="how2"></p></article>
         <article><h3 data-t="how3t"></h3><p data-t="how3"></p></article>
         <article><h3 data-t="how4t"></h3><p data-t="how4"></p></article>
+      </div>
+      <!-- real footage (live cameras and the clip): a neural network finds vehicles, and no plate is read -->
+      <div class="flow video-only" aria-hidden="true">
+        <span>frame</span><i>→</i><span class="hl">neural network (YOLOX-Tiny)</span><i>→</i><span>tracker</span><i>→</i><span>lane-marking calibration</span><i>→</i><span class="hl2">speed · count</span>
+      </div>
+      <div class="cols video-only">
+        <article><h3 data-t="howR1t"></h3><p data-t="howR1"></p></article>
+        <article><h3 data-t="howR2t"></h3><p data-t="howR2"></p></article>
+        <article><h3 data-t="howR3t"></h3><p data-t="howR3"></p></article>
+        <article><h3 data-t="howR4t"></h3><p data-t="howR4"></p></article>
       </div>
     </section>
   </main>

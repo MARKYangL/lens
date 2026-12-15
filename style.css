@@ -140,6 +140,7 @@ select option { background: var(--card); color: var(--fg); }
 .param { display: grid; grid-template-columns: 1fr auto; gap: 2px 8px; margin-top: 8px; font-size: 13px; color: var(--muted); }
 .param output { font-variant-numeric: tabular-nums; color: var(--fg); }
 .param input[type="range"] { grid-column: 1 / -1; width: 100%; accent-color: var(--accent); }
+.param small { grid-column: 1 / -1; font-size: 12px; line-height: 1.35; }
 .param.switch { display: flex; justify-content: space-between; align-items: center; }
 
 /* benchmark */

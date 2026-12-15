@@ -180,3 +180,38 @@ export function isNight(gray) {
   for (let v = 0; v < 256; v++) if ((seen += hist[v]) * 2 >= gray.length) return v < NIGHT_MEDIAN;
   return false;
 }
+
+/* ---------------- speeding threshold ---------------- */
+/** A live camera starts its speeding threshold this far above the posted limit, as Traffic Watch counts it. */
+export const OVER_LIMIT_MPH = 10;
+const SLIDER = [50, 85];
+/** The slider's starting threshold for a camera's posted limit, kept inside the slider's range. */
+export const liveThresholdMph = (postedMph) => Math.min(SLIDER[1], Math.max(SLIDER[0], postedMph + OVER_LIMIT_MPH));
+
+/**
+ * Speeding against a new threshold (m/s) for vehicles already measured: which to add to the log and
+ * which to take out, so moving the slider applies at once. Other violations are left alone.
+ */
+export function speedingDiff(records, thresholdMs) {
+  const add = [], remove = [];
+  for (const r of records) {
+    if (r.speed == null) continue;
+    const over = r.speed > thresholdMs, logged = r.violations.includes("speeding");
+    if (over && !logged) add.push(r);
+    else if (!over && logged) remove.push(r);
+  }
+  return { add, remove };
+}
+
+/* ---------------- calibrating a new view ---------------- */
+/**
+ * Whether a track has travelled, judged on its box centres: right after a view change the background
+ * model flags static things too (pillars, signs, buildings), whose boxes only flicker in place.
+ */
+export function hasMoved(boxes) {
+  if (boxes.length < 2) return false;
+  const c = (b) => [(b.x0 + b.x1) / 2, (b.y0 + b.y1) / 2];
+  const [ax, ay] = c(boxes[0]), [bx, by] = c(boxes.at(-1));
+  const h = boxes.reduce((s, b) => s + (b.y1 - b.y0), 0) / boxes.length;
+  return Math.hypot(bx - ax, by - ay) > Math.max(6, 0.5 * h);
+}

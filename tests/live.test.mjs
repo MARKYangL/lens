@@ -221,3 +221,53 @@ test("a dark night picture with a few lights is not blank", () => {
   for (let i = 0; i < g.length; i += 97) g[i] = 230;
   assert.equal(blankFrame(g), false);
 });
+
+/* ---------------- speeding threshold on the slider ---------------- */
+import { OVER_LIMIT_MPH, liveThresholdMph, speedingDiff, hasMoved } from "../src/traffic/live.js";
+
+test("a live camera's threshold starts at the posted limit + 10 mph, like Traffic Watch", () => {
+  assert.equal(OVER_LIMIT_MPH, 10);
+  assert.equal(liveThresholdMph(65), 75);
+  assert.equal(liveThresholdMph(55), 65);
+  assert.equal(liveThresholdMph(80), 85); // the slider's top
+  assert.equal(liveThresholdMph(30), 50); // and its bottom
+});
+
+const MPH = 0.44704;
+const rec = (id, mph, violations = []) => ({ id, speed: mph == null ? null : mph * MPH, violations: [...violations] });
+
+test("moving the threshold down adds the vehicles already measured above it", () => {
+  const rs = [rec(1, 66), rec(2, 70), rec(3, 60), rec(4, null)];
+  const d = speedingDiff(rs, 65 * MPH);
+  assert.deepEqual(d.add.map((r) => r.id), [1, 2]);
+  assert.deepEqual(d.remove, []);
+});
+
+test("moving the threshold up removes speeding that no longer counts, and keeps other violations", () => {
+  const rs = [rec(1, 66, ["speeding"]), rec(2, 80, ["speeding"]), rec(3, 62, ["crossing"])];
+  const d = speedingDiff(rs, 75 * MPH);
+  assert.deepEqual(d.add, []);
+  assert.deepEqual(d.remove.map((r) => r.id), [1]);
+});
+
+test("a speed exactly at the threshold is not speeding", () => {
+  assert.deepEqual(speedingDiff([rec(1, 75)], 75 * MPH).add, []);
+});
+
+/* ---------------- what is drawn while a new view is calibrating ---------------- */
+const box = (cx, cy, h = 20) => ({ x0: cx - h, y0: cy - h / 2, x1: cx + h, y1: cy + h / 2 });
+
+test("a track that travels is drawn while calibrating", () => {
+  assert.equal(hasMoved([box(100, 100), box(104, 110), box(110, 126)]), true);
+});
+
+test("a box that only flickers in place (a pillar, a sign) is not drawn", () => {
+  assert.equal(hasMoved([box(300, 200), box(302, 201), box(299, 203), box(301, 200)]), false);
+  assert.equal(hasMoved([box(300, 200)]), false);
+  assert.equal(hasMoved([]), false);
+});
+
+test("movement is judged against the box's size: a large near box needs more than a few pixels", () => {
+  assert.equal(hasMoved([box(500, 500, 120), box(505, 506, 120)]), false);
+  assert.equal(hasMoved([box(500, 500, 120), box(520, 560, 120)]), true);
+});

@@ -8,7 +8,7 @@ import { createHighway, CAMERA, project, groundZ, groundX, ZONE, DASH_CYCLE, DOU
 import { createDetector } from "./detector.js";
 import { components, createTracker, createAnalyzer, iou, readPlate, normalizeGlyph, homography, applyHomography, fitResidual, roadBlobs, stationary, splitTall, DIGITS, LETTERS } from "./vision.js";
 import { T_STRINGS } from "./strings.js";
-import { nextRate, parseCameras, viewCheck, blankFrame, isNight, wrongWay, refSize } from "./live.js";
+import { nextRate, parseCameras, viewCheck, blankFrame, isNight, wrongWay, refSize, liveThresholdMph, speedingDiff, hasMoved } from "./live.js";
 import { autoCalibrate } from "./autocal.js";
 import { detectLang } from "../i18n.js";
 
@@ -122,13 +122,26 @@ $("#lang").addEventListener("click", () => {
 /* ---------------- units ---------------- */
 const metric = () => state.lang === "zh";
 const fmtSpeed = (ms) => (metric() ? `${Math.round(ms * 3.6)} km/h` : `${Math.round(ms / MPH)} mph`);
-/** On a live camera, speeding is more than this over the posted limit (as traffic-watch counts it). */
-const OVER_LIMIT_MPH = 10;
-const speedingMph = () => state.limitMph + (state.mode === "live" ? OVER_LIMIT_MPH : 0);
+/** The slider is the speeding threshold itself (a live camera starts it at the posted limit + 10 mph). */
+const speedingMph = () => state.limitMph;
+const fmtMph = (mph) => (metric() ? `${Math.round(mph * 1.609344)} km/h` : `${mph} mph`);
 function showLimit() {
-  $("#limit-out").textContent = metric() ? `${Math.round(state.limitMph * 1.609344)} km/h` : `${state.limitMph} mph`;
+  $("#limit-out").textContent = fmtMph(state.limitMph);
+  const note = $("#limit-note");
+  if (note) note.textContent = state.mode === "live" && cam ? tr("postedLimit").replace("{v}", fmtMph(cam.postedMph)) : "";
 }
-$("#limit").addEventListener("input", (e) => { state.limitMph = Number(e.target.value); showLimit(); });
+/** A new threshold applies to the vehicles already measured, so the log matches the slider at once. */
+function applyThreshold() {
+  if (!records) return;
+  const { add, remove } = speedingDiff([...records.values()], speedingMph() * MPH);
+  for (const r of remove) {
+    r.violations = r.violations.filter((v) => v !== "speeding");
+    if (log) log = log.filter((e) => !(e.r === r && e.type === "speeding"));
+  }
+  for (const r of add) addViolation(r, "speeding", r.speed);
+  if (remove.length) renderLog();
+}
+$("#limit").addEventListener("input", (e) => { state.limitMph = Number(e.target.value); showLimit(); applyThreshold(); });
 
 /* ---------------- plate font templates ---------------- */
 function buildTemplates() {
@@ -436,8 +449,8 @@ async function startLive(id) {
   useExtraRoads(cam.roads);
   stopAuto(); auto.last = null; autoRef = null;
   [calSource, calKey, flow] = auto.forced ? [null, null, null] : ["registry", "registry", cam.flow];
-  state.limitMph = cam.postedMph; // the slider shows the posted limit; speeding is OVER_LIMIT_MPH above it
-  $("#limit").value = Math.min(85, Math.max(50, state.limitMph));
+  state.limitMph = liveThresholdMph(cam.postedMph);
+  $("#limit").value = state.limitMph;
   showLimit();
   live.seconds = 0; live.shown = 0; live.ok = false; live.nextCheck = 0; live.calibratedAt = 0; live.misses = 0;
   recentRef.clear();
@@ -976,15 +989,17 @@ function drawOverlay() {
   if (simGeometry()) drawZoneSim(x); else if (state.mode === "video") drawZoneVideo(x, Math.max(0.8, k));
   if (auto.phase === "calibrating") {
     // the vehicles being followed, so the wait visibly does something, and the time to the next try
+    // (only tracks that travel: right after a view change, static things flicker in the motion mask)
     x.strokeStyle = "rgba(255,159,10,.9)";
     for (const t of auto.tracker ? auto.tracker.tracks : []) {
-      if (t.missed || t.age < 3) continue;
+      if (t.missed || t.age < 3 || !hasMoved(auto.boxes.get(t.id) || [])) continue;
       const b = toCam(t.box);
       x.strokeRect(b.x0, b.y0, b.x1 - b.x0, b.y1 - b.y0);
     }
     const now = state.mode === "sim" ? scene.time() : video ? video.currentTime : auto.since;
     const due = [AUTO.first, ...AUTO.retry][auto.attempt] ?? AUTO.first;
-    label(x, tr("calibrating").replace("{n}", Math.max(0, Math.round(due - (now - auto.since)))), 16, 40 * k + 10, "rgba(255,159,10,.92)", "#000");
+    const text = tr("calibrating").replace("{a}", Math.min(auto.attempt + 1, 1 + AUTO.retry.length)).replace("{n}", Math.max(0, Math.round(due - (now - auto.since))));
+    label(x, text, 16, 40 * k + 10, "rgba(255,159,10,.92)", "#000");
     return;
   }
   if (state.mode === "live" && live.moved.value) {
