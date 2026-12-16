@@ -106,12 +106,18 @@ export const STRINGS = {
   },
 };
 
+// One language across the owner's sites on markyangl.github.io (personal site, Lens, Traffic Watch,
+// Traffic Ask, Traffic Insights): they share this origin's storage, so a choice made on any of them
+// holds on all. Lens's old key is still read as a fallback.
+export const LANG_KEY = "lang";
 export function detectLang() {
   const q = new URLSearchParams(location.search).get("lang");
   if (q === "en" || q === "zh") return q;
   try {
-    const s = localStorage.getItem("lens-lang");
-    if (s === "en" || s === "zh") return s;
+    for (const k of [LANG_KEY, "lens-lang"]) {
+      const s = localStorage.getItem(k);
+      if (s === "en" || s === "zh") return s;
+    }
   } catch {}
   const dev = ((navigator.languages && navigator.languages[0]) || navigator.language || "").toLowerCase();
   return dev.startsWith("zh") ? "zh" : "en";

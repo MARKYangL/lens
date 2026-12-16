@@ -10,7 +10,7 @@ import { components, createTracker, createAnalyzer, iou, readPlate, normalizeGly
 import { T_STRINGS } from "./strings.js";
 import { nextRate, parseCameras, viewCheck, blankFrame, isNight, wrongWay, refSize, liveThresholdMph, speedingDiff, hasMoved } from "./live.js";
 import { autoCalibrate } from "./autocal.js";
-import { detectLang } from "../i18n.js";
+import { detectLang, LANG_KEY } from "../i18n.js";
 
 const $ = (s) => document.querySelector(s);
 const params = new URLSearchParams(location.search);
@@ -115,7 +115,7 @@ function applyLang() {
 }
 $("#lang").addEventListener("click", () => {
   state.lang = state.lang === "en" ? "zh" : "en";
-  try { localStorage.setItem("lens-lang", state.lang); } catch {}
+  try { localStorage.setItem(LANG_KEY, state.lang); } catch {}
   applyLang();
 });
 

@@ -28,6 +28,23 @@ await page.route("**/traffic-watch/data/summary.json", (r) => r.fulfill({ status
 let failed = false;
 const check = (ok, msg) => { console.log(`${ok ? "ok  " : "FAIL"} ${msg}`); if (!ok) failed = true; };
 
+// one language across the owner's sites on this domain: a choice saved by any of them (key "lang")
+// wins over the device language on both pages, and switching here saves it for the others
+{
+  const ctx = await browser.newContext({ locale: "zh-CN" });
+  await ctx.addInitScript(() => { if (!sessionStorage.getItem("seeded")) { localStorage.setItem("lang", "en"); sessionStorage.setItem("seeded", "1"); } });
+  const p = await ctx.newPage();
+  for (const path of ["/", "/traffic.html"]) {
+    await p.goto(BASE + path);
+    await p.waitForTimeout(500);
+    check((await p.evaluate(() => document.documentElement.lang)) === "en", `a Chinese device that chose English on another of the sites gets English (${path})`);
+  }
+  await p.click("#lang");
+  await p.waitForTimeout(300);
+  check((await p.evaluate(() => localStorage.getItem("lang"))) === "zh", "switching language saves it under the shared key");
+  await ctx.close();
+}
+
 for (const id of FILTER_ORDER) {
   await page.goto(`${BASE}/?f=${id}#${id}`); // the query forces a full reload
   await page.waitForTimeout(700);

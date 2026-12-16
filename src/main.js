@@ -1,7 +1,7 @@
 import { createEngine } from "./engine.js";
 import { FILTERS, FILTER_ORDER, PRESETS, makeStep, encodePipeline, decodePipeline } from "./filters.js";
 import { demoSource, cameraSource, fileSource } from "./sources.js";
-import { STRINGS, detectLang } from "./i18n.js";
+import { STRINGS, detectLang, LANG_KEY } from "./i18n.js";
 
 const $ = (s) => document.querySelector(s);
 const canvas = $("#view"), stage = $("#stage");
@@ -32,7 +32,7 @@ function applyLang() {
 }
 $("#lang").addEventListener("click", () => {
   state.lang = state.lang === "en" ? "zh" : "en";
-  try { localStorage.setItem("lens-lang", state.lang); } catch {}
+  try { localStorage.setItem(LANG_KEY, state.lang); } catch {}
   applyLang();
 });
 
