@@ -219,3 +219,7 @@ select option { background: var(--card); color: var(--fg); }
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after { animation: none !important; transition-duration: 150ms !important; transition-timing-function: linear !important; }
 }
+
+/* showcase tour: a label naming the scene and the effect; ?record=1 shows only the picture */
+.tour-label { position: absolute; left: 50%; top: 12px; transform: translateX(-50%); padding: 5px 12px; border-radius: 99px; background: rgba(0, 0, 0, .55); color: #fff; font-size: 13px; font-weight: 600; white-space: nowrap; pointer-events: none; }
+.recording .tour-label, .recording .hud, .recording .tag { display: none !important; }

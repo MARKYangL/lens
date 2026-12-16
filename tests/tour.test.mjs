@@ -28,3 +28,7 @@ test("the split sweeps inside the picture, and stays put without the sweep", () 
   assert.ok(Math.max(...splits) - Math.min(...splits) > 0.5);
   assert.equal(tourAt(3.3, { sweep: false }).split, 0.5);
 });
+
+test("the split is where it started when the tour loops, so a recorded loop has no jump", () => {
+  assert.ok(Math.abs(tourAt(TOUR_S - 1e-6).split - tourAt(0).split) < 1e-3);
+});

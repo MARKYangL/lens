@@ -2,6 +2,7 @@ import { createEngine } from "./engine.js";
 import { FILTERS, FILTER_ORDER, PRESETS, makeStep, encodePipeline, decodePipeline } from "./filters.js";
 import { demoSource, cameraSource, fileSource } from "./sources.js";
 import { SCENES } from "./scenes.js";
+import { tourAt } from "./tour.js";
 import { STRINGS, detectLang, LANG_KEY } from "./i18n.js";
 
 const $ = (s) => document.querySelector(s);
@@ -328,12 +329,55 @@ function drawHistogram(h) {
   hx.globalCompositeOperation = "source-over";
 }
 
+/* ---------------- showcase tour (?tour=1) ---------------- */
+// Steps through demo scenes and presets with the split sweeping, until the visitor does anything.
+// ?clock=manual drives time from window.__lensStep(dt) (recording the clip frame by frame), and
+// &record=1 hides everything but the picture, so the clip reads in either language.
+const reducedMotion = matchMedia("(prefers-reduced-motion: reduce)").matches;
+const tour = { on: params.get("tour") === "1", start: null, index: -1 };
+const manualClock = params.get("clock") === "manual";
+let manualT = 0;
+if (params.get("record") === "1") document.body.classList.add("recording");
+function stopTour() {
+  if (!tour.on) return;
+  tour.on = false;
+  $("#tour-label").hidden = true;
+}
+for (const ev of ["pointerdown", "keydown", "wheel"]) addEventListener(ev, (e) => { if (e.isTrusted) stopTour(); }, { capture: true, passive: true });
+function tourFrame(t) {
+  if (tour.start == null) tour.start = t;
+  const st = tourAt(t - tour.start, { sweep: !reducedMotion });
+  if (st.index !== tour.index) {
+    tour.index = st.index;
+    if (state.scene !== st.scene || !source || source.kind !== "demo") {
+      state.scene = st.scene;
+      if (source) source.stop();
+      source = demoSource(st.scene);
+      renderScenes();
+      layout();
+    }
+    const preset = PRESETS.find((p) => p.id === st.preset);
+    state.steps = preset.steps.map(([id, v]) => makeStep(id, v));
+    state.preset = preset.id;
+    renderPresets(); renderSteps();
+    const scene = SCENES.find((s) => s.id === st.scene);
+    const label = $("#tour-label");
+    label.textContent = `${L(scene.name)} · ${L(preset.name)} — ${tr("tourHint")}`;
+    label.hidden = false;
+  }
+  state.split = st.split;
+  dirty = true;
+}
+window.__lensSplit = () => state.split; // read by the end-to-end test
+if (manualClock) window.__lensStep = (dt) => new Promise((resolve) => { manualT += dt; requestAnimationFrame(() => requestAnimationFrame(resolve)); });
+
 /* ---------------- main loop ---------------- */
 let frames = 0, fpsT = performance.now(), fps = 0, lastInfo = null;
 function loop(now) {
   requestAnimationFrame(loop);
   if (!source) return;
-  const t = now / 1000;
+  const t = manualClock ? manualT : now / 1000;
+  if (tour.on) tourFrame(t);
   const animated = source.live || state.steps.some((s) => s.enabled && FILTERS[s.id].animated);
   if (!animated && !dirty) return;
   source.tick(t);

@@ -13,7 +13,7 @@ export const TOUR = [
   { scene: "sakura", preset: "canny" },
 ];
 export const TOUR_S = TOUR.length * STEP_S;
-const SWEEP_S = 4; // one full back-and-forth of the split
+const SWEEP_S = 3.5; // one back-and-forth of the split; TOUR_S is a whole number of them, so a loop has no jump
 
 /** What the tour shows at time t (seconds since it started). */
 export function tourAt(t, { sweep = true } = {}) {

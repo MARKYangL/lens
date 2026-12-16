@@ -83,6 +83,28 @@ const check = (ok, msg) => { console.log(`${ok ? "ok  " : "FAIL"} ${msg}`); if (
   check(diff(await thumb(), shots.city) < 25, "the scene picker switches the demo scene");
 }
 
+// the showcase tour (?tour=1): steps through scenes and presets with a sweeping split, and stops on a click
+{
+  await page.goto(`${BASE}/?tour=1&clock=manual&lang=en`);
+  await page.waitForFunction(() => typeof window.__lensStep === "function");
+  const now = () => page.evaluate(() => ({ scene: document.querySelector("#scene").value, preset: document.querySelector("#presets button.on")?.textContent, split: window.__lensSplit(), label: document.querySelector("#tour-label").hidden ? null : document.querySelector("#tour-label").textContent }));
+  await page.evaluate(() => window.__lensStep(0.5));
+  const a = await now();
+  await page.evaluate(() => window.__lensStep(2));
+  const b = await now();
+  await page.evaluate(() => window.__lensStep(5));
+  const c = await now();
+  check(a.scene === "lake" && a.preset === "Comic" && b.scene === "pixel" && b.preset === "Neon edges" && c.scene === "city", `the tour steps through scenes and presets (${a.scene}/${a.preset} → ${b.scene}/${b.preset} → ${c.scene}/${c.preset})`);
+  check(Math.abs(a.split - b.split) > 0.1 && /Lake · Comic/.test(a.label || ""), `the tour sweeps the split and names what is shown (${a.split.toFixed(2)} → ${b.split.toFixed(2)}, "${a.label}")`);
+  await page.mouse.click(200, 200);
+  await page.evaluate(() => window.__lensStep(4));
+  const d = await now();
+  check(d.scene === c.scene && d.label === null, "a click stops the tour for good");
+  await page.goto(`${BASE}/?lang=en`);
+  await page.waitForTimeout(400);
+  check(await page.evaluate(() => document.querySelector("#tour-label").hidden), "no tour without ?tour=1");
+}
+
 for (const id of FILTER_ORDER) {
   await page.goto(`${BASE}/?f=${id}#${id}`); // the query forces a full reload
   await page.waitForTimeout(700);
