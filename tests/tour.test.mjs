@@ -30,5 +30,6 @@ test("the split sweeps inside the picture, and stays put without the sweep", () 
 });
 
 test("the split is where it started when the tour loops, so a recorded loop has no jump", () => {
-  assert.ok(Math.abs(tourAt(TOUR_S - 1e-6).split - tourAt(0).split) < 1e-3);
+  // the last frames of a recording must lead into the first ones: same place, same direction
+  for (const dt of [0.1, 0.3]) assert.ok(Math.abs(tourAt(TOUR_S - dt).split - tourAt(-dt).split) < 1e-3, `at ${dt} s before the loop`);
 });
