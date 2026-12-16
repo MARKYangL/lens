@@ -58,6 +58,31 @@ const check = (ok, msg) => { console.log(`${ok ? "ok  " : "FAIL"} ${msg}`); if (
   errors.length = 0; // the failed camera request is logged as a warning, not a page error
 }
 
+// the demo scenes: each renders, looks different from the others, and ?scene= / the picker pick one
+{
+  const thumb = () => page.evaluate(() => new Promise((resolve) => requestAnimationFrame(() => {
+    const c = document.createElement("canvas"), v = document.querySelector("#view");
+    c.width = 32; c.height = 18;
+    const x = c.getContext("2d");
+    x.drawImage(v, 0, 0, 32, 18);
+    resolve(Array.from(x.getImageData(0, 0, 32, 18).data));
+  })));
+  const shots = {};
+  for (const id of ["lake", "pixel", "city", "sakura"]) {
+    await page.goto(`${BASE}/?scene=${id}&lang=en#`);
+    await page.click('#presets button:has-text("Original")');
+    await page.waitForTimeout(400);
+    shots[id] = await thumb();
+    const spread = Math.max(...shots[id]) - Math.min(...shots[id]);
+    check(spread > 60 && (await page.locator("#scene").inputValue()) === id, `demo scene "${id}" renders (contrast ${spread})`);
+  }
+  const diff = (a, b) => a.reduce((s, v, i) => s + Math.abs(v - b[i]), 0) / a.length;
+  for (const id of ["pixel", "city", "sakura"]) check(diff(shots[id], shots.lake) > 20, `scene "${id}" differs from the lake (${diff(shots[id], shots.lake).toFixed(1)})`);
+  await page.selectOption("#scene", "city");
+  await page.waitForTimeout(300);
+  check(diff(await thumb(), shots.city) < 25, "the scene picker switches the demo scene");
+}
+
 for (const id of FILTER_ORDER) {
   await page.goto(`${BASE}/?f=${id}#${id}`); // the query forces a full reload
   await page.waitForTimeout(700);

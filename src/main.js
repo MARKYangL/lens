@@ -1,10 +1,12 @@
 import { createEngine } from "./engine.js";
 import { FILTERS, FILTER_ORDER, PRESETS, makeStep, encodePipeline, decodePipeline } from "./filters.js";
 import { demoSource, cameraSource, fileSource } from "./sources.js";
+import { SCENES } from "./scenes.js";
 import { STRINGS, detectLang, LANG_KEY } from "./i18n.js";
 
 const $ = (s) => document.querySelector(s);
 const canvas = $("#view"), stage = $("#stage");
+const params = new URLSearchParams(location.search);
 
 /* ---------------- state ---------------- */
 const state = {
@@ -14,6 +16,7 @@ const state = {
   split: 0.5,
   compare: true,
   maxSide: 1280,
+  scene: SCENES.some((s) => s.id === params.get("scene")) ? params.get("scene") : "lake",
 };
 let source = null;
 let dirty = true; // static images only re-render when something changed
@@ -29,6 +32,13 @@ function applyLang() {
   renderPresets();
   renderSteps();
   renderAddMenu();
+  renderScenes();
+}
+/** The demo scene picker: shown while the demo is the source. */
+function renderScenes() {
+  const sel = $("#scene");
+  sel.replaceChildren(...SCENES.map((s) => new Option(L(s.name), s.id, false, s.id === state.scene)));
+  $("#scene-row").hidden = !source || source.kind !== "demo";
 }
 $("#lang").addEventListener("click", () => {
   state.lang = state.lang === "en" ? "zh" : "en";
@@ -74,7 +84,7 @@ async function useSource(kind, file) {
   showError("");
   let next;
   try {
-    if (kind === "demo") next = demoSource();
+    if (kind === "demo") next = demoSource(state.scene);
     else if (kind === "camera") next = await cameraSource();
     else next = await fileSource(file);
   } catch (err) {
@@ -87,6 +97,7 @@ async function useSource(kind, file) {
   source = next;
   document.querySelectorAll("#sources button").forEach((b) =>
     b.classList.toggle("on", b.dataset.src === (kind === "demo" || kind === "camera" ? kind : "file")));
+  renderScenes();
   layout();
 }
 
@@ -102,6 +113,7 @@ $("#file").addEventListener("change", (e) => {
   if (f) useSource("file", f);
   e.target.value = "";
 });
+$("#scene").addEventListener("change", (e) => { state.scene = e.target.value; useSource("demo"); });
 $("#quality").addEventListener("change", (e) => { state.maxSide = +e.target.value; layout(); });
 
 // drag & drop and paste
