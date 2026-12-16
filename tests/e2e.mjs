@@ -45,6 +45,19 @@ const check = (ok, msg) => { console.log(`${ok ? "ok  " : "FAIL"} ${msg}`); if (
   await ctx.close();
 }
 
+// no camera (headless has none): a quiet note, the demo scene stays, and the note goes away by itself
+{
+  await page.goto(`${BASE}/?lang=en`);
+  await page.waitForTimeout(500);
+  await page.click('#sources button[data-src="camera"]');
+  await page.waitForSelector("#error:not([hidden])", { timeout: 10000 });
+  const note = await page.evaluate(() => { const e = document.querySelector("#error"); return { text: e.textContent, soft: e.classList.contains("soft"), demo: document.querySelector('#sources button[data-src="demo"]').classList.contains("on") }; });
+  check(note.soft && /demo scene/.test(note.text) && /upload/i.test(note.text) && note.demo, `no camera: a quiet note that points to the demo scene and uploads (${note.text})`);
+  await page.waitForTimeout(9000);
+  check(await page.evaluate(() => document.querySelector("#error").hidden), "the no-camera note goes away by itself");
+  errors.length = 0; // the failed camera request is logged as a warning, not a page error
+}
+
 for (const id of FILTER_ORDER) {
   await page.goto(`${BASE}/?f=${id}#${id}`); // the query forces a full reload
   await page.waitForTimeout(700);

@@ -45,10 +45,15 @@ if (!engine) {
   throw new Error("WebGL2 not available");
 }
 
-function showError(msg) {
+let noteTimer = 0;
+/** A message under the picture. A soft one (no camera: the page still works) is grey and goes away. */
+function showError(msg, { soft = false } = {}) {
   const e = $("#error");
+  clearTimeout(noteTimer);
   e.textContent = msg;
   e.hidden = !msg;
+  e.classList.toggle("soft", soft);
+  if (msg && soft) noteTimer = setTimeout(() => { e.hidden = true; }, 6000);
 }
 
 /** Fits the working resolution to the source (long side ≤ maxSide) and the canvas to the screen. */
@@ -74,7 +79,8 @@ async function useSource(kind, file) {
     else next = await fileSource(file);
   } catch (err) {
     console.warn(err);
-    showError(kind === "camera" ? tr("camDenied") : tr("fileError"));
+    if (kind === "camera") showError(tr("camDenied"), { soft: true });
+    else showError(tr("fileError"));
     return;
   }
   if (source) source.stop();

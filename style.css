@@ -87,6 +87,7 @@ a { color: var(--accent); }
 .hourly b { font-weight: 600; }
 .hourly .note { color: var(--muted); font-size: 13px; margin-top: 4px; }
 .error { color: var(--red); margin-top: 8px; }
+.error.soft { color: var(--muted); }
 
 /* panel: inset grouped sections */
 .panel { display: flex; flex-direction: column; gap: 20px; }
