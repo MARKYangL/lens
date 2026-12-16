@@ -9,7 +9,8 @@ English | [简体中文](README.zh-CN.md)
 ![Lens: the demo scene, original on the left and the cartoon filter on the right](og.png)
 
 - **11 filters, freely stackable.** Reorder them, toggle them and tune each parameter live.
-- **Sources:** procedural demo scene, webcam, image or video upload. You can also drag and drop or paste an image.
+- **Sources:** four demo scenes drawn in code (a lake, a pixel-art game level, a rainy neon city, a sakura street at dusk; all original), webcam, image or video upload. You can also drag and drop or paste an image. `?scene=pixel` opens a scene.
+- **Showcase tour.** `?tour=1` steps through the scenes and presets, 2 s each, with the before/after split sweeping, until you touch anything. `tools/record-tour.mjs` records it frame by frame on a manual clock into the 14 s clip the personal site plays.
 - **Before/after split view.** Drag the divider across the frame.
 - **CPU vs GPU benchmark** on the current frame, with an automatic check that both produce the same pixels.
 - **Live histogram and HUD:** FPS, GPU time (where the browser exposes timer queries), resolution and pass count.
@@ -149,6 +150,8 @@ present pass ──► canvas: before/after split, mirroring for selfie cameras
 | `src/engine.js` | The render graph above, the benchmark and snapshots |
 | `src/cpu.js` | JavaScript reference for blur and Sobel, plus histogram and image diff |
 | `src/sources.js` | Demo scene, webcam, file sources |
+| `src/scenes.js` | The four demo scenes, drawn in code and seeded |
+| `src/tour.js` | The showcase tour's timeline (pure, unit-tested) |
 | `src/main.js` | UI: pipeline editor, split view, HUD, histogram |
 
 Some design decisions:

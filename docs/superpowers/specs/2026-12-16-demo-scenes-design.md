@@ -13,7 +13,7 @@ The filters page has one demo scene (a lake). Visitors who have no camera, or wh
 
    Each scene is deterministic (seeded), 1280×720, animated, and loads no files. A scene picker sits next to the Demo scene button, and `?scene=<id>` opens one.
 2. **A showcase tour (`?tour=1`).** It plays a fixed sequence of scene and preset pairs, about 2 s each. The before/after split sweeps back and forth, and a label names the scene and the effect. Any pointer, key or wheel input stops it for good. With reduced motion the split does not sweep. The page's default behaviour is unchanged: there is no tour without the parameter.
-3. **A recorded clip of the tour for the personal site.** A script in `tools/` drives the tour on a manual clock (`?tour=1&clock=manual`) and screenshots the picture frame by frame. ffmpeg encodes about 14 s at 880×495 as WebM and MP4, under a few hundred KB, plus a poster. The clip carries no label, so it reads in either language. On the personal site it replaces the Lens card's still image, with the same rules as the traffic clip: it plays only while on screen, never with reduced motion, and opens the live demo when clicked.
+3. **A recorded clip of the tour for the personal site.** A script in `tools/` drives the tour on a manual clock (`?tour=1&clock=manual`) and screenshots the picture frame by frame. ffmpeg encodes about 14 s at 880×496 as WebM and MP4, under a few hundred KB, plus a poster. The clip carries no label, so it reads in either language. On the personal site it replaces the Lens card's still image, with the same rules as the traffic clip: it plays only while on screen, never with reduced motion, and opens the live demo when clicked.
 
 ## Not
 

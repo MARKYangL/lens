@@ -7,10 +7,10 @@ export const TOUR = [
   { scene: "lake", preset: "comic" },
   { scene: "pixel", preset: "neon" },
   { scene: "pixel", preset: "glitch" },
-  { scene: "city", preset: "thermal" },
+  { scene: "city", preset: "neon" },
   { scene: "city", preset: "print" },
+  { scene: "sakura", preset: "thermal" },
   { scene: "sakura", preset: "oil" },
-  { scene: "sakura", preset: "canny" },
 ];
 export const TOUR_S = TOUR.length * STEP_S;
 const SWEEP_S = 3.5; // one back-and-forth of the split; TOUR_S is a whole number of them, so a loop has no jump

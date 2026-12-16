@@ -27,7 +27,7 @@
    - `?clock=manual` exposes `window.__lensStep(dt)` for recording, and `&record=1` hides the label and the HUD.
    - The e2e checks that the tour switches the scene and the preset and moves the split, and that a click stops it.
 4. **Recording.**
-   - `tools/record-tour.mjs <outDir>` writes `lens.webm`, `lens.mp4` and `lens-poster.webp` at 880×495 and 15 fps.
+   - `tools/record-tour.mjs <outDir>` writes `lens.webm`, `lens.mp4` and `lens-poster.webp` at 880×496 and 15 fps.
    - Both Lens READMEs get a line on the scenes and the tour.
 5. **Personal site.**
    - The Lens card's lower image becomes the clip.
