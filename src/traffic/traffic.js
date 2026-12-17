@@ -250,7 +250,13 @@ function tryAutoCalibration(t, source, last = false) {
   const gray = det.readBackground();
   if (debugOn) window.__autocalInput = { gray: Array.from(gray), w: W(), h: Hh(), tracks, laneM, cycleM };
   let res;
-  for (let i = 0; i < 3 && !(res && res.ok); i++) res = autoCalibrate({ gray, w: W(), h: Hh(), tracks, laneM, cycleM }); // a few random draws
+  // an attempt that throws is a failed attempt: left uncaught it was made again on every frame,
+  // and the page stayed on "calibrating" for good
+  try {
+    for (let i = 0; i < 3 && !(res && res.ok); i++) res = autoCalibrate({ gray, w: W(), h: Hh(), tracks, laneM, cycleM }); // a few random draws
+  } catch (e) {
+    res = { ok: false, reason: "error", checks: { error: String((e && e.message) || e) } };
+  }
   auto.attempt++;
   auto.last = { ok: res.ok, reason: res.reason || null, checks: res.checks, attempts: auto.attempt };
   dbg(`automatic calibration ${auto.attempt}: ${res.ok ? "ok" : res.reason} ${JSON.stringify(res.checks)}`);

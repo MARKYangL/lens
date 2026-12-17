@@ -206,6 +206,20 @@ check(lv.stats.tracks >= lv.stats.measured && lv.mediaSeconds > 5, "live source 
   check(/61\.3 mph/.test(txt) && /85 vehicles/.test(txt) && /63\.2 mph/.test(txt), `the camera's hourly results from Traffic Watch are shown without waiting (${txt.slice(0, 120)})`);
 }
 
+// a calibration that throws (a stack overflow on a wide view, found on a live camera) must end as a
+// failed attempt: it used to be tried again on every frame, with the page stuck on "calibrating"
+{
+  const ctx = await browser.newContext({ viewport: { width: 1280, height: 900 } });
+  const p = await ctx.newPage();
+  await p.route("**/traffic-watch/data/**", (r) => r.fulfill({ status: 200, contentType: "application/json", body: "{}" }));
+  await p.route("**/src/traffic/autocal.js", (r) => r.fulfill({ status: 200, contentType: "text/javascript", body: "export function autoCalibrate() { throw new RangeError('Maximum call stack size exceeded'); }" }));
+  await p.goto(`${BASE}/traffic.html?src=live&cam=d7-301&video=media/i495.webm&det=classic&lang=en`);
+  await p.waitForFunction(() => window.__traffic && window.__traffic.notice === "camAutoFail", null, { timeout: 90000, polling: 500 }).catch(() => {});
+  const t = await p.evaluate(() => ({ notice: window.__traffic?.notice, reason: window.__traffic?.autocal?.reason, ok: window.__traffic?.autocal?.ok }));
+  check(t.notice === "camAutoFail" && t.reason === "error" && t.ok === false, `a calibration that throws ends as a failed attempt (${t.notice}, ${t.reason})`);
+  await ctx.close();
+}
+
 // automatic calibration on the same clip: the registry points and the bundled background are
 // ignored. The clip is calibrated on its first pass and measured on a second one. The geometry is
 // compared with the hand calibration directly (its 3 dash cycles and its lane, measured through

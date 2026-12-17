@@ -120,9 +120,13 @@ export function laneRays(ridge, w, h, vp, { region = [-0.25 * w, 1.25 * w], minS
     }
     return n >= 0.3 * (yb - yNear + 1) ? sum / n : 0;
   };
+  // a ray is named by its column on the bottom row: lines that matter meet it within a few picture
+  // widths, so the search is kept there whatever the caller asked for
+  const lo = Math.max(-2 * w, Number.isFinite(region[0]) ? region[0] : -2 * w), hi = Math.min(3 * w, Number.isFinite(region[1]) ? region[1] : 3 * w);
   const step = 0.5, xs = [], st = [];
-  for (let xb = region[0]; xb <= region[1]; xb += step) { xs.push(xb); st.push(along(xb)); }
-  const top = Math.max(0, ...st), floor = Math.max(minStrength, 0.08 * top), win = Math.round(minSeparation / step);
+  let top = 0;
+  for (let xb = lo; xb <= hi; xb += step) { const v = along(xb); xs.push(xb); st.push(v); if (v > top) top = v; }
+  const floor = Math.max(minStrength, 0.08 * top), win = Math.round(minSeparation / step);
   const rays = [];
   for (let i = 1; i < st.length - 1; i++) {
     if (st[i] < floor) continue;
@@ -264,6 +268,22 @@ export function autoCalibrate({ gray, w, h, tracks, laneM, cycleM, rnd = Math.ra
   return first;
 }
 
+/**
+ * Where each track's line meets the bottom row (the lanes the traffic uses), extrapolated from the
+ * track's nearer end. A vehicle followed to the horizon ends next to the vanishing point, where the
+ * same extrapolation divides by almost nothing (it once asked for lane lines over millions of
+ * pixels); a track that never leaves the horizon says nothing about the bottom row and is left out.
+ */
+export function bottomCrossings(segs, vp, yb) {
+  const out = [];
+  for (const s of segs) {
+    const [x, y] = s.y1 >= s.y0 ? [s.x1, s.y1] : [s.x0, s.y0];
+    if (y - vp.y < 0.02 * (yb - vp.y)) continue;
+    out.push(vp.x + ((x - vp.x) * (yb - vp.y)) / (y - vp.y));
+  }
+  return out;
+}
+
 /** autoCalibrate for one vanishing point and the tracks that head for it. */
 function calibrateAt({ gray, w, h, vp, segs, laneM, cycleM }) {
   const checks = { tracks: segs.length };
@@ -272,7 +292,8 @@ function calibrateAt({ gray, w, h, vp, segs, laneM, cycleM }) {
   const yb = h - 1;
   const atRow = (xb, y) => vp.x + ((xb - vp.x) * (y - vp.y)) / (yb - vp.y); // column of a ray at row y
   // where each track's line meets the bottom row: the lanes the traffic uses
-  const trackX = segs.map((s) => { const [x, y] = [s.x1, s.y1]; return vp.x + ((x - vp.x) * (yb - vp.y)) / (y - vp.y); });
+  const trackX = bottomCrossings(segs, vp, yb);
+  if (!trackX.length) return fail("tracks");
   const tMin = Math.min(...trackX), tMax = Math.max(...trackX), margin = 0.6 * (tMax - tMin) + 40;
   let rays = laneRays(ridgeResponse(gray, w, h), w, h, vp, { region: [tMin - margin, tMax + margin] });
   // a double line is one line: merge rays much closer than the typical spacing

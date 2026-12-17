@@ -206,3 +206,42 @@ test("traffic on a second road towards another vanishing point does not stop the
     assert.ok(Math.abs(d / 40 - 1) < 0.02, `lane ${X}: 40 m measured as ${d.toFixed(2)} m`);
   }
 });
+
+/* ---------------- tracks followed to the horizon (found on a live camera's wide view) ---------------- */
+import { bottomCrossings } from "../src/traffic/autocal.js";
+
+test("lane rays over an enormous region neither overflow the stack nor differ from the picture's own", () => {
+  // a track that ended next to the vanishing point once asked for a region millions of pixels wide
+  const W = 1280, H = 720, ridge = ridgeResponse(renderRoad({ lines: SIM_LINES }), W, H), vp = { x: 640, y: -60 };
+  const t0 = performance.now();
+  const rays = laneRays(ridge, W, H, vp, { region: [-60000, 60000] });
+  assert.ok(performance.now() - t0 < 3000, "took too long");
+  assert.deepEqual(rays.map((r) => Math.round(r.x)), laneRays(ridge, W, H, vp, { region: [-2 * W, 3 * W] }).map((r) => Math.round(r.x)));
+  assert.equal(rays.length, 5);
+});
+
+test("where tracks meet the bottom row: taken from each track's nearer end", () => {
+  const vp = { x: 640, y: 120 }, yb = 719;
+  const ray = (xb, ya, yc) => { const at = (y) => vp.x + ((xb - vp.x) * (y - vp.y)) / (yb - vp.y); return { xb, a: [at(ya), ya], c: [at(yc), yc] }; };
+  const r1 = ray(300, 600, 200), r2 = ray(900, 650, 300);
+  const segs = [
+    { x0: r1.a[0], y0: r1.a[1], x1: r1.c[0], y1: r1.c[1] }, // driving away: first point near the camera
+    { x0: r2.c[0], y0: r2.c[1], x1: r2.a[0], y1: r2.a[1] }, // driving towards it
+  ];
+  const xs = bottomCrossings(segs, vp, yb);
+  assert.equal(xs.length, 2);
+  assert.ok(Math.abs(xs[0] - 300) < 1e-6 && Math.abs(xs[1] - 900) < 1e-6, xs.join(", "));
+});
+
+test("a track that ends on the vanishing point's row still gives a sane bottom crossing", () => {
+  const vp = { x: 640, y: 120 }, yb = 719;
+  // followed from near the camera all the way to the horizon: the far end says nothing, the near end does
+  const xs = bottomCrossings([{ x0: 400, y0: 600, x1: 640 + 1e-9, y1: 120 + 1e-9 }], vp, yb);
+  assert.equal(xs.length, 1);
+  assert.ok(Number.isFinite(xs[0]) && Math.abs(xs[0] - (640 + ((400 - 640) * (719 - 120)) / (600 - 120))) < 1e-6, String(xs[0]));
+});
+
+test("a track wholly at the horizon gives no bottom crossing", () => {
+  const vp = { x: 640, y: 120 }, yb = 719;
+  assert.deepEqual(bottomCrossings([{ x0: 600, y0: 123, x1: 630, y1: 121 }], vp, yb), []);
+});
