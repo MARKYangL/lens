@@ -171,7 +171,10 @@ Some design decisions:
 npm test                                       # unit tests (Node 20+, no install needed)
 npm run serve                                  # then, in another terminal:
 BASE=http://localhost:8000 npm run e2e         # browser test (needs Playwright)
+BASE=http://localhost:8000 npm run a11y        # accessibility check in a browser (runs in CI with the unit tests)
 ```
+
+The accessibility check opens both pages in the light and the dark theme, measures every visible piece of text against the background it is drawn on (WCAG AA: 4.5:1, or 3:1 for large text) and requires a name on every form control. Labels over the picture sit on a 60% black chip, so they pass even over a white frame.
 
 The e2e test loads every filter, checks that it renders without errors, runs the CPU/GPU comparison, exercises the image upload, runs the traffic camera on a fixed seed and on the bundled clip, and runs the live source on a registry camera fed from a local file, including a feed whose size does not match its calibration. The unit tests cover the CPU reference, the URL codec and the traffic pipeline (tracking, calibration, lane logic and plate reading on synthetic vehicles).
 

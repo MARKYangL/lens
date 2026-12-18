@@ -220,6 +220,7 @@ function renderSteps() {
       name.textContent = L(p.label);
       row.appendChild(name);
       const input = document.createElement("input");
+      input.setAttribute("aria-label", L(p.label)); // the name beside it is a plain span, which a screen reader does not tie to the control
       if (isToggle) {
         input.type = "checkbox";
         input.checked = !!step.params[p.id];

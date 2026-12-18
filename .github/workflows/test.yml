@@ -6,8 +6,26 @@ jobs:
   unit:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+      - uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444 # v5
         with:
           node-version: 22
       - run: npm test
+  # Both pages in a real browser, in the light and the dark theme: the contrast of every piece of
+  # text and a name on every form control.
+  a11y:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+      - uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444 # v5
+        with:
+          node-version: 22
+      - name: browser (the site itself has no dependencies; Playwright is only for this check)
+        run: |
+          npm install --no-save playwright@1.63.0
+          npx playwright install --with-deps chromium
+      - name: serve the folder and check it
+        run: |
+          python3 -m http.server 8000 >/dev/null 2>&1 &
+          timeout 20 sh -c 'until curl -s -o /dev/null http://localhost:8000/; do sleep 0.2; done'
+          npm run a11y

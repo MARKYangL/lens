@@ -171,7 +171,10 @@ present pass ──► canvas: before/after split, mirroring for selfie cameras
 npm test                                       # 单元测试（Node 20+，无需安装依赖）
 npm run serve                                  # 然后在另一个终端里运行：
 BASE=http://localhost:8000 npm run e2e         # 浏览器测试（需要 Playwright）
+BASE=http://localhost:8000 npm run a11y        # 浏览器里的无障碍检查（CI 中和单元测试一起运行）
 ```
+
+无障碍检查会在浅色和深色主题下打开两个页面，逐段测量可见文字与其背景的对比度（WCAG AA：4.5:1，大号文字 3:1），并要求每个表单控件都有名称。画面上的标签垫了一层 60% 的黑色底，即使画面是白色也能达标。
 
 端到端测试加载每个滤镜并检查渲染没有错误，运行 CPU/GPU 比对，测试图片上传，用固定种子运行交通摄像头、运行自带录像，并用本地文件喂给注册表里的摄像头来运行实时输入，其中包括画面尺寸和标定不一致的情况。单元测试覆盖 CPU 参考实现、网址编解码和交通处理流程（在合成车辆上测试跟踪、标定、车道逻辑和车牌识别）。
 
