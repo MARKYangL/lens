@@ -301,12 +301,17 @@ if (SHOTS) await page.screenshot({ path: `${SHOTS}/traffic-live.png` });
 // here, so the network runs on the CPU (WebAssembly)
 errors.length = 0;
 await page.goto(`${BASE}/traffic.html?src=live&cam=test-i495&video=media/i495.webm&det=nn&lang=en`);
-await page.waitForFunction(() => window.__traffic && window.__traffic.mode === "live" && window.__traffic.detector === "nn" && window.__traffic.stats.measured >= 3, null, { timeout: 900000, polling: 2000 });
+// eight vehicles or the end of the clip, whichever comes first: the median of the first three alone
+// swung between 62 and 82 mph from one machine to the next
+await page.waitForFunction(() => {
+  const t = window.__traffic, v = document.querySelector("video");
+  return t && t.mode === "live" && t.detector === "nn" && (t.stats.measured >= 8 || (v && v.ended && t.stats.measured >= 1));
+}, null, { timeout: 900000, polling: 2000 });
 const nv = await page.evaluate(() => window.__traffic);
 const nmph = nv.stats.medianSpeed / 0.44704;
 console.log(`     network: ${nv.stats.measured} measured of ${nv.stats.tracks} tracks, median ${nmph.toFixed(1)} mph, ${nv.mediaSeconds.toFixed(1)} s analysed`);
 check(errors.length === 0, "network detector runs without errors" + (errors.length ? ": " + errors.join(" | ") : ""));
-check(nmph > 45 && nmph < 80, `network: median speed is plausible (${nmph.toFixed(1)} mph)`);
+check(nv.stats.measured >= 3 && nmph > 45 && nmph < 80, `network: median speed is plausible (${nmph.toFixed(1)} mph over ${nv.stats.measured})`);
 if (SHOTS) await page.screenshot({ path: `${SHOTS}/traffic-nn.png` });
 
 // the same network on the GPU engine (phones and computers with a GPU); slow here, where WebGL is emulated

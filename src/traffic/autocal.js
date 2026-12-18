@@ -343,7 +343,7 @@ export function autoCalibrate({ gray, w, h, tracks, laneM, cycleM, rnd = Math.ra
   let first = null;
   for (const vp of vps) {
     // the tracks say roughly where the road points; the lane markings settle it
-    const r = calibrateAt({ ridge, w, h, vp: refineVanishingPoint(ridge, w, h, vp), segs: vp.segments, laneM, cycleM });
+    const r = calibrateAt({ ridge, w, h, vp: refineVanishingPoint(ridge, w, h, vp), segs: vp.segments, tracks, laneM, cycleM });
     r.checks.tracksMeet = [Math.round(vp.x), Math.round(vp.y)];
     if (r.ok) return r;
     first = first || r;
@@ -368,7 +368,7 @@ export function bottomCrossings(segs, vp, yb) {
 }
 
 /** autoCalibrate for one vanishing point and the tracks that head for it. */
-function calibrateAt({ ridge, w, h, vp, segs, laneM, cycleM }) {
+function calibrateAt({ ridge, w, h, vp, segs, tracks, laneM, cycleM }) {
   const checks = { tracks: segs.length };
   const fail = (reason) => ({ ok: false, reason, checks });
   checks.vanishingPoint = [Math.round(vp.x), Math.round(vp.y)];
@@ -412,13 +412,49 @@ function calibrateAt({ ridge, w, h, vp, segs, laneM, cycleM }) {
   const Z1 = A.d.k / sOf(yNear), Zfar = A.d.k / sOf(Math.max(0, yFar));
   // whole dash cycles, up to about ZONE_M: vehicles must be tracked through the zone, and far
   // away they shrink to a few pixels and merge
-  const cycles = Math.min(Math.floor((Zfar - Z1) / cycleM), Math.max(1, Math.floor(ZONE_M / cycleM)));
-  checks.cycles = cycles;
-  if (cycles < 1) return fail("dashes");
-  const L = cycles * cycleM, y1 = yNear, y2 = yOf(A.d.k / (Z1 + L));
+  const maxCycles = Math.min(Math.floor((Zfar - Z1) / cycleM), Math.max(1, Math.floor(ZONE_M / cycleM)));
+  checks.cycles = maxCycles;
+  if (maxCycles < 1) return fail("dashes");
   const [P, Q] = A.r.x < B.x ? [A.r.x, B.x] : [B.x, A.r.x]; // left and right line, by bottom column
-  const points = [[atRow(P, y1), y1], [atRow(Q, y1), y1], [atRow(Q, y2), y2], [atRow(P, y2), y2]].map(([x, y]) => [+x.toFixed(1), +y.toFixed(1)]);
-  const H = homography(points, [[0, 0], [laneM, 0], [laneM, L], [0, L]]);
+  /** A zone of `n` dash cycles that starts `z0` metres beyond the nearest row: its corners and homography. */
+  const zoneAt = (z0, n) => {
+    const len = n * cycleM, ya = yOf(A.d.k / (Z1 + z0)), yc = yOf(A.d.k / (Z1 + z0 + len));
+    const pts = [[atRow(P, ya), ya], [atRow(Q, ya), ya], [atRow(Q, yc), yc], [atRow(P, yc), yc]].map(([x, y]) => [+x.toFixed(1), +y.toFixed(1)]);
+    return { points: pts, y1: ya, y2: yc, L: len, cycles: n, H: homography(pts, [[0, 0], [laneM, 0], [laneM, len], [0, len]]) };
+  };
+  // The zone goes where the traffic is tracked. A vehicle is timed when it crosses most of the zone
+  // and then leaves it, so a zone at the nearest rows times nobody when the vehicles leave the
+  // picture by its side, or are lost, before they get there (on real footage: 4 tracks of 70).
+  let zone = zoneAt(0, maxCycles);
+  {
+    const road0 = (x, y) => applyHomography(zone.H, x, y);
+    const nx = rays.map((r) => road0(atRow(r.x, zone.y1), zone.y1)[0]);
+    let xlo = Infinity, xhi = -Infinity; // the lanes with traffic, across the road
+    for (let i = 0; i + 1 < rays.length; i++) if (count(rays[i].x, rays[i + 1].x) > 0) { xlo = Math.min(xlo, nx[i]); xhi = Math.max(xhi, nx[i + 1]); }
+    const whole = (b) => b.y1 < h - 3 && b.y0 > 1 && b.x0 > 1 && b.x1 < w - 2; // a box cut by the picture's edge has no road contact point
+    const paths = []; // each track's stretch of road, in metres beyond the nearest row
+    for (const t of tracks || []) {
+      const pts = t.boxes.filter(whole).map((b) => road0((b.x0 + b.x1) / 2, b.y1));
+      if (pts.length < 5) continue;
+      const x = median(pts.map((q) => q[0]));
+      if (!(x >= xlo - 0.5 && x <= xhi + 0.5)) continue;
+      const zs = pts.map((q) => q[1]);
+      paths.push({ lo: Math.min(...zs), hi: Math.max(...zs), towards: zs[zs.length - 1] < zs[0] });
+    }
+    // the analyzer's rule, with a metre to spare: 60% of the zone crossed, then out at the end it drives to
+    const timed = (z0, len) => paths.filter((q) => (q.towards ? q.lo < z0 - 1 && q.hi >= z0 + 0.6 * len : q.hi > z0 + len + 1 && q.lo <= z0 + 0.4 * len)).length;
+    const tried = [];
+    for (let n = maxCycles; n >= 1; n--) for (let z0 = 0; Z1 + z0 + n * cycleM <= Zfar + 1e-6; z0 += 2) tried.push({ n, z0, timed: timed(z0, n * cycleM) });
+    const most = Math.max(0, ...tried.map((c) => c.timed));
+    if (most > 0) {
+      // nearly as many vehicles as the best place gives, then the longest zone, then the nearest (the sharpest rows)
+      const pick = tried.filter((c) => c.timed >= 0.75 * most).sort((a, b) => b.n - a.n || a.z0 - b.z0)[0];
+      if (pick.z0 > 0 || pick.n !== maxCycles) zone = zoneAt(pick.z0, pick.n);
+      checks.zone = { rows: [Math.round(zone.y2), Math.round(zone.y1)], timed: pick.timed, tracks: paths.length };
+    }
+  }
+  const { points, y1, y2, L, cycles, H } = zone;
+  checks.cycles = cycles;
   const toRoad = (x, y) => applyHomography(H, x, y);
   // lanes the traffic uses: consecutive rays with track bottoms between them
   const xs = (y) => rays.map((r) => toRoad(atRow(r.x, y), y)[0]);
@@ -445,11 +481,14 @@ function calibrateAt({ ridge, w, h, vp, segs, laneM, cycleM }) {
   }
   checks.dashesAgree = dashOk;
   // vehicles: width at the base, and direction along the lanes
-  const widths = [], angles = [];
+  const angles = [], seenWide = [];
   for (const s of segs) for (const b of s.t.boxes) {
     const [xa] = toRoad(b.x0, b.y1), [xb] = toRoad(b.x1, b.y1);
-    if (b.y1 > y2 && b.y1 < yb) widths.push(Math.abs(xb - xa));
+    if (b.y1 > y2 && b.y1 < yb) seenWide.push({ y: b.y1, m: Math.abs(xb - xa) });
   }
+  // read where the vehicles are nearest (the nearer half of the boxes): far away the motion mask
+  // wears a vehicle down to less than its width
+  const widths = seenWide.sort((p, q) => q.y - p.y).slice(0, Math.ceil(seenWide.length / 2)).map((o) => o.m);
   for (const s of segs) {
     // seen from the track's nearer end, whichever way the vehicle drove: at the far end, next to the
     // vanishing point, a few pixels are degrees

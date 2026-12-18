@@ -339,3 +339,51 @@ test("the bundled clip calibrates to within 3% of its hand calibration, whatever
     assert.ok(Math.abs(across / HAND.laneM - 1) < 0.03, `draw ${seed}: the ${HAND.laneM} m lane measured as ${across.toFixed(2)} m`);
   }
 });
+
+/* ---------------- the measurement zone goes where the traffic is tracked ---------------- */
+// A vehicle is timed when it crosses most of the zone and then leaves it. The zone used to start at a
+// fixed row near the bottom of the picture: on the bundled clip most vehicles leave by the side of
+// the picture (or are lost) 30 m before that row, and 1 to 4 of 70 to 90 tracks would have been timed.
+
+/** How many of `tracks` a calibration's zone would time (the analyzer's rule), through its homography. */
+function timedBy(cal, tracks, W, H) {
+  const L = cal.cycles * cal.dashCycleM, Hm = homography(cal.points, [[0, 0], [cal.laneM, 0], [cal.laneM, L], [0, L]]);
+  let n = 0;
+  for (const t of tracks) {
+    const zs = t.boxes.filter((b) => b.y1 < H - 3 && b.y0 > 1 && b.x0 > 1 && b.x1 < W - 2).map((b) => applyHomography(Hm, (b.x0 + b.x1) / 2, b.y1)[1]);
+    if (zs.length < 5) continue;
+    const lo = Math.min(...zs), hi = Math.max(...zs), towards = zs.at(-1) < zs[0];
+    if (towards ? lo < 0 && hi >= 0.6 * L : hi > L && lo <= 0.4 * L) n++;
+  }
+  return n;
+}
+
+test("the zone starts where the vehicles are still tracked, not at a fixed row", () => {
+  const W = 1280, H = 720;
+  // vehicles driving away, picked up only 35 m out (nearer, they are cut by the picture's edge)
+  const tracks = synthTracks({ lanes: SIM_LANES }).map((t) => ({ boxes: t.boxes.filter((b) => b.y1 < -60 + 7500 / 35) }));
+  const r = autoCalibrate({ gray: renderRoad({ lines: SIM_LINES }), w: W, h: H, tracks, laneM: 3.7, cycleM: 12 });
+  assert.equal(r.ok, true, JSON.stringify(r.reason) + " " + JSON.stringify(r.checks));
+  assert.ok(timedBy(r.cal, tracks, W, H) >= 0.8 * tracks.length, `${timedBy(r.cal, tracks, W, H)} of ${tracks.length} tracks would be timed; zone rows ${r.cal.points[2][1]} to ${r.cal.points[0][1]}, ${r.cal.cycles} cycles`);
+  // and the geometry is the road's all the same
+  for (const X of SIM_LANES) {
+    const d = roadDist(r.cal, [X, 30], [X, 60]);
+    assert.ok(Math.abs(d / 30 - 1) < 0.02, `lane ${X}: 30 m measured as ${d.toFixed(2)} m`);
+  }
+});
+
+test("vehicles tracked from the bottom of the picture keep the long zone next to the camera", () => {
+  const W = 1280, H = 720, tracks = synthTracks({ lanes: SIM_LANES });
+  const r = autoCalibrate({ gray: renderRoad({ lines: SIM_LINES }), w: W, h: H, tracks, laneM: 3.7, cycleM: 12 });
+  assert.equal(r.ok, true);
+  assert.equal(r.cal.cycles, 3);
+  assert.ok(Math.abs(r.cal.points[0][1] - (-60 + 0.85 * 779)) < 8, `near edge at row ${r.cal.points[0][1]}`);
+  assert.equal(timedBy(r.cal, tracks, W, H), tracks.length);
+});
+
+test("on the bundled clip the zone sits where most of the calibrating tracks cross it", () => {
+  const c = clipRun(), r = autoCalibrate({ ...c, rnd: rng(1) });
+  assert.equal(r.ok, true, JSON.stringify(r.checks));
+  const n = timedBy(r.cal, c.tracks, c.w, c.h);
+  assert.ok(n >= 20, `${n} tracks would be timed (zone rows ${r.cal.points[2][1]} to ${r.cal.points[0][1]}, ${r.cal.cycles} cycles); the zone at the bottom of the picture timed 4`);
+});
