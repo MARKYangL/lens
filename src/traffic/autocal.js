@@ -97,6 +97,101 @@ export function ridgeResponse(gray, w, h) {
 }
 
 /**
+ * Sampling along rays from `vp`, each named by the column where it meets the bottom row.
+ * `along(xb)` is the mean ridge response on the ray's nearer rows (every `rowStep`-th of them), 0
+ * when under 30% of them are in the picture. The profile of a line reaches far up the road (dash
+ * spacing needs it); the strength that decides what is a line uses only the nearer rows, where
+ * neighbouring lines (a double line) are apart.
+ */
+function raySampler(ridge, w, h, vp, rowStep = 1) {
+  const yb = h - 1, yTop = Math.max(0, Math.ceil(vp.y + 0.15 * (yb - vp.y))), yNear = Math.max(yTop, Math.ceil(vp.y + 0.45 * (yb - vp.y)));
+  const sample = (x, y) => {
+    if (x < 0 || x > w - 1.001) return NaN;
+    const i = x | 0, f = x - i, k = y * w + i;
+    return ridge[k] * (1 - f) + ridge[k + 1] * f;
+  };
+  const rows = Math.floor((yb - yNear) / rowStep) + 1;
+  const along = (xb) => {
+    let sum = 0, n = 0;
+    for (let y = yNear; y <= yb; y += rowStep) {
+      const v = sample(vp.x + ((xb - vp.x) * (y - vp.y)) / (yb - vp.y), y);
+      if (v === v) { sum += v; n++; }
+    }
+    return n >= 0.3 * rows ? sum / n : 0;
+  };
+  return { yb, yTop, yNear, sample, along };
+}
+
+/**
+ * How sharply rays from `vp` separate the lane markings: the mean square of the lines' strength
+ * over the bottom row's columns. Rays from the point where the markings really meet run along them
+ * (a few strong columns); from a point beside it they cross the markings and the strength smears.
+ */
+function raySharpness(ridge, w, h, vp, region) {
+  const { along } = raySampler(ridge, w, h, vp, 2);
+  let e = 0, n = 0;
+  for (let xb = region[0]; xb <= region[1]; xb += 1) { const v = along(xb); e += v * v; n++; }
+  return n ? e / n : 0;
+}
+
+/** How far the markings may move the tracks' vanishing point, as a share of the picture's width (the clip needed up to 5%). */
+export const REFINE_REACH = 0.08;
+/** Meeting points of tracks closer than this share of the width point along the same road. */
+export const SAME_ROAD = 0.1;
+
+/**
+ * The vanishing point settled on the lane markings. Vehicle tracks only say roughly where the road
+ * points: boxes do not travel exactly along it, and on real footage their lines met 20 to 35 px from
+ * where the markings meet, a few pixels differently on every run. From that point the rays cut
+ * across the dashes (a dashed line then reads as noise, or as another line's dashes), so the result
+ * depended on the run. The markings themselves are a sharper witness: starting from the tracks'
+ * point, this climbs to the point from which the rays separate them best, at most `radius` px away.
+ * Without markings nothing is sharper anywhere, and the point is returned as it came.
+ */
+export function refineVanishingPoint(ridge, w, h, vp, { region = [-0.25 * w, 1.25 * w], radius = REFINE_REACH * w } = {}) {
+  const seen = new Map();
+  const sharp = (x, y) => { const key = x * 65536 + y; let v = seen.get(key); if (v === undefined) seen.set(key, (v = raySharpness(ridge, w, h, { x, y }, region))); return v; };
+  const x0 = Math.round(vp.x), y0 = Math.round(vp.y), inReach = (x, y) => Math.hypot(x - x0, y - y0) <= radius;
+  let x = x0, y = y0, best = sharp(x, y), moved = false;
+  const step = (nx, ny) => { const v = inReach(nx, ny) ? sharp(nx, ny) : -1; if (v > best) { x = nx; y = ny; best = v; moved = true; return true; } return false; };
+  /** Steepest ascent on a grid of `d` px, until no neighbour is sharper. */
+  const climb = (d) => {
+    for (let better = true; better;) {
+      better = false;
+      let to = null;
+      for (const [dx, dy] of [[d, 0], [-d, 0], [0, d], [0, -d], [d, d], [-d, -d], [d, -d], [-d, d]]) {
+        const v = inReach(x + dx, y + dy) ? sharp(x + dx, y + dy) : -1;
+        if (v > best && (!to || v > to.v)) to = { x: x + dx, y: y + dy, v };
+      }
+      if (to) better = step(to.x, to.y);
+    }
+  };
+  for (const d of [8, 4, 2, 1]) climb(d);
+  // real markings give several nearby summits of almost the same height (which one the climb
+  // reached depended on where the tracks happened to start it): look around the summit, and
+  // climb again from anything higher
+  for (let higher = true; higher;) {
+    higher = false;
+    const cx = x, cy = y;
+    for (let dy = -12; dy <= 12 && !higher; dy += 4) for (let dx = -12; dx <= 12 && !higher; dx += 4) if (step(cx + dx, cy + dy)) higher = true;
+    if (higher) for (const d of [2, 1]) climb(d);
+  }
+  return moved ? { x, y } : vp;
+}
+
+/**
+ * One vanishing point per road direction. A second meeting point of tracks close to an earlier
+ * (bigger) one is the same road seen through the leftover tracks (lane changes, merged boxes): a
+ * calibration made there once passed every check with a scale 3.5 times off. Another road in view
+ * (a slip road, a crossing) points somewhere else altogether.
+ */
+export function roadDirections(vps, w) {
+  const out = [];
+  for (const vp of vps) if (out.every((q) => Math.hypot(q.x - vp.x, q.y - vp.y) > SAME_ROAD * w)) out.push(vp);
+  return out;
+}
+
+/**
  * Lane lines: rays from the vanishing point along which the ridge response is strong.
  * Each ray is named by the column where it meets the bottom row.
  * @returns [{x, strength, dashed, profile, s0}] sorted by x. profile holds the ridge
@@ -104,22 +199,7 @@ export function ridgeResponse(gray, w, h) {
  *          starting at distance s0; dashed when the stripe is on for a minority of its length.
  */
 export function laneRays(ridge, w, h, vp, { region = [-0.25 * w, 1.25 * w], minStrength = 6, minSeparation = 6 } = {}) {
-  // the profile reaches far up the road (dash spacing needs it); the strength that decides
-  // what is a line uses only the nearer rows, where neighbouring lines (a double line) are apart
-  const yb = h - 1, yTop = Math.max(0, Math.ceil(vp.y + 0.15 * (yb - vp.y))), yNear = Math.max(yTop, Math.ceil(vp.y + 0.45 * (yb - vp.y)));
-  const sample = (x, y) => {
-    if (x < 0 || x > w - 1.001) return NaN;
-    const i = x | 0, f = x - i, k = y * w + i;
-    return ridge[k] * (1 - f) + ridge[k + 1] * f;
-  };
-  const along = (xb) => {
-    let sum = 0, n = 0;
-    for (let y = yNear; y <= yb; y++) {
-      const v = sample(vp.x + ((xb - vp.x) * (y - vp.y)) / (yb - vp.y), y);
-      if (v === v) { sum += v; n++; }
-    }
-    return n >= 0.3 * (yb - yNear + 1) ? sum / n : 0;
-  };
+  const { yb, yTop, sample, along } = raySampler(ridge, w, h, vp);
   // a ray is named by its column on the bottom row: lines that matter meet it within a few picture
   // widths, so the search is kept there whatever the caller asked for
   const lo = Math.max(-2 * w, Number.isFinite(region[0]) ? region[0] : -2 * w), hi = Math.min(3 * w, Number.isFinite(region[1]) ? region[1] : 3 * w);
@@ -257,11 +337,14 @@ export function autoCalibrate({ gray, w, h, tracks, laneM, cycleM, rnd = Math.ra
   checks.tracks = segs.length;
   if (segs.length < CHECKS.minTracks) return fail("tracks");
   // each straight stretch of road in view has its own vanishing point: the first that passes wins
-  const vps = vanishingPoints(segs, { rnd, tolerance: Math.max(3, 0.01 * w) }).filter((vp) => vp.y <= 0.6 * h);
+  const vps = roadDirections(vanishingPoints(segs, { rnd, tolerance: Math.max(3, 0.01 * w) }).filter((vp) => vp.y <= 0.6 * h), w);
   if (!vps.length) return fail("vanishing");
+  const ridge = ridgeResponse(gray, w, h);
   let first = null;
   for (const vp of vps) {
-    const r = calibrateAt({ gray, w, h, vp, segs: vp.segments, laneM, cycleM });
+    // the tracks say roughly where the road points; the lane markings settle it
+    const r = calibrateAt({ ridge, w, h, vp: refineVanishingPoint(ridge, w, h, vp), segs: vp.segments, laneM, cycleM });
+    r.checks.tracksMeet = [Math.round(vp.x), Math.round(vp.y)];
     if (r.ok) return r;
     first = first || r;
   }
@@ -285,7 +368,7 @@ export function bottomCrossings(segs, vp, yb) {
 }
 
 /** autoCalibrate for one vanishing point and the tracks that head for it. */
-function calibrateAt({ gray, w, h, vp, segs, laneM, cycleM }) {
+function calibrateAt({ ridge, w, h, vp, segs, laneM, cycleM }) {
   const checks = { tracks: segs.length };
   const fail = (reason) => ({ ok: false, reason, checks });
   checks.vanishingPoint = [Math.round(vp.x), Math.round(vp.y)];
@@ -295,7 +378,7 @@ function calibrateAt({ gray, w, h, vp, segs, laneM, cycleM }) {
   const trackX = bottomCrossings(segs, vp, yb);
   if (!trackX.length) return fail("tracks");
   const tMin = Math.min(...trackX), tMax = Math.max(...trackX), margin = 0.6 * (tMax - tMin) + 40;
-  let rays = laneRays(ridgeResponse(gray, w, h), w, h, vp, { region: [tMin - margin, tMax + margin] });
+  let rays = laneRays(ridge, w, h, vp, { region: [tMin - margin, tMax + margin] });
   // a double line is one line: merge rays much closer than the typical spacing
   if (rays.length > 2) {
     const gaps = rays.slice(1).map((r, i) => r.x - rays[i].x), typical = median(gaps), merged = [rays[0]];
@@ -310,12 +393,16 @@ function calibrateAt({ gray, w, h, vp, segs, laneM, cycleM }) {
   if (rays.length < 2) return fail("lines");
   const scaled = rays.map((r, i) => ({ i, r, d: r.dashed && !r.merged ? dashScale(r.profile, r.s0, cycleM) : null })).filter((o) => o.d);
   checks.dashed = scaled.length;
-  if (!scaled.length) return fail("dashes");
-  // the dashed line nearest the traffic's middle, with the neighbour on the busier side
-  const mid = median(trackX);
-  scaled.sort((a, b) => Math.abs(a.r.x - mid) - Math.abs(b.r.x - mid));
-  const A = scaled[0];
   const count = (lo, hi) => trackX.filter((x) => x > lo && x < hi).length;
+  // the scale comes from a dashed line the traffic drives beside. One further away (the other
+  // carriageway, a slip road) may lie on other ground, and nothing here could check its scale
+  const beside = ({ i }) => (i > 0 && count(rays[i - 1].x, rays[i].x) > 0) || (i < rays.length - 1 && count(rays[i].x, rays[i + 1].x) > 0);
+  const usable = scaled.filter(beside);
+  if (!usable.length) return fail("dashes");
+  // of those, the one nearest the traffic's middle, with the neighbour on the busier side
+  const mid = median(trackX);
+  usable.sort((a, b) => Math.abs(a.r.x - mid) - Math.abs(b.r.x - mid));
+  const A = usable[0];
   const left = A.i > 0 ? rays[A.i - 1] : null, right = A.i < rays.length - 1 ? rays[A.i + 1] : null;
   const B = !left ? right : !right ? left : count(left.x, A.r.x) >= count(A.r.x, right.x) ? left : right;
   // rows: Z = k / s on ray A; s grows with the row
@@ -350,7 +437,7 @@ function calibrateAt({ gray, w, h, vp, segs, laneM, cycleM }) {
   checks.parallel = parallelOk;
   // a second dashed line must agree on the scale along the road
   let dashOk = true;
-  for (const o of scaled.slice(1).filter((o) => o.r.x >= lo && o.r.x <= hi)) { // lines of this roadway only
+  for (const o of scaled.filter((o) => o !== A && o.r.x >= lo && o.r.x <= hi)) { // lines of this roadway only
     const cx = o.r.x - vp.x, cLen = Math.hypot(cx, ay), cuy = ay / cLen, sc = (y) => (y - vp.y) / cuy;
     const zRoad = toRoad(atRow(o.r.x, y2), y2)[1] - toRoad(atRow(o.r.x, y1), y1)[1];
     const zDash = o.d.k / sc(y2) - o.d.k / sc(y1);
@@ -364,7 +451,10 @@ function calibrateAt({ gray, w, h, vp, segs, laneM, cycleM }) {
     if (b.y1 > y2 && b.y1 < yb) widths.push(Math.abs(xb - xa));
   }
   for (const s of segs) {
-    const d1 = Math.atan2(s.y1 - s.y0, s.x1 - s.x0), d2 = Math.atan2(s.y1 - vp.y, s.x1 - vp.x);
+    // seen from the track's nearer end, whichever way the vehicle drove: at the far end, next to the
+    // vanishing point, a few pixels are degrees
+    const [px, py] = s.y1 >= s.y0 ? [s.x1, s.y1] : [s.x0, s.y0];
+    const d1 = Math.atan2(s.y1 - s.y0, s.x1 - s.x0), d2 = Math.atan2(py - vp.y, px - vp.x);
     let a = Math.abs(d1 - d2) % Math.PI; if (a > Math.PI / 2) a = Math.PI - a;
     angles.push((a * 180) / Math.PI);
   }

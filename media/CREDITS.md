@@ -10,6 +10,8 @@ Changes: stabilised (vid.stab, tripod mode), cropped, scaled to 960×540, audio 
 `i495-background.jpg` is the per-pixel median of the stabilised clip (the empty road).
 These derived files are shared under the same CC BY 4.0 license.
 
+`tests/fixtures/i495-road.gray.gz` and `tests/fixtures/i495-autocal.json.gz` are derived from the same clip: the empty road as the page's background model had it on one run (8-bit gray), and the boxes of the vehicles it tracked on that run (numbers only). They are the input of a unit test and are shared under the same license.
+
 ## models/yolox-tiny.json, models/yolox-tiny.bin
 
 Converted from the **YOLOX-Tiny** COCO weights (`yolox_tiny.onnx`, release 0.1.1rc0) by Megvii,

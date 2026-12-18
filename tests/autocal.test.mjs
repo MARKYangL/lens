@@ -245,3 +245,97 @@ test("a track wholly at the horizon gives no bottom crossing", () => {
   const vp = { x: 640, y: 120 }, yb = 719;
   assert.deepEqual(bottomCrossings([{ x0: 600, y0: 123, x1: 630, y1: 121 }], vp, yb), []);
 });
+
+/* ---------------- the vanishing point is settled on the lane markings (found on the bundled clip) ---------------- */
+// Vehicle boxes do not travel exactly along the road. On the bundled clip their lines met 20 to 35 px
+// from where the lane markings meet, a few pixels differently on every run: half the runs failed
+// the self-checks, and one accepted a calibration 3.5 times off along the road.
+import { refineVanishingPoint, roadDirections } from "../src/traffic/autocal.js";
+
+const CA = { y0: 120, f: 1100, h: 9 }; // a camera with the vanishing point in the picture, at (640, 120)
+const CA_LINES = [{ X: -3.66 }, { X: 0, dash: [3.66, 14.63] }, { X: 3.66, dash: [3.66, 14.63] }, { X: 7.32 }];
+
+test("the vanishing point moves to where the lane markings meet", () => {
+  const W = 1280, H = 720, ridge = ridgeResponse(renderRoad({ ...CA, lines: CA_LINES }), W, H);
+  for (const [dx, dy] of [[0, 0], [14, 6], [-12, -8], [20, -4], [-6, 10]]) {
+    const vp = refineVanishingPoint(ridge, W, H, { x: 640 + dx, y: 120 + dy });
+    assert.ok(Math.hypot(vp.x - 640, vp.y - 120) <= 2, `from (${dx}, ${dy}): (${vp.x}, ${vp.y})`);
+  }
+});
+
+test("a picture without lane markings leaves the vanishing point where the tracks put it", () => {
+  const W = 1280, H = 720, ridge = ridgeResponse(renderRoad({ ...CA, lines: [] }), W, H);
+  assert.deepEqual(refineVanishingPoint(ridge, W, H, { x: 652.4, y: 113.2 }), { x: 652.4, y: 113.2 });
+});
+
+test("tracks that meet beside the markings' vanishing point still calibrate the road", () => {
+  const W = 1280, H = 720, lanes = [-1.83, 1.83, 5.49];
+  // the same road, with the vehicles boxed as a camera 16 px to the right and 7 px lower would see them
+  const tracks = synthTracks({ ...CA, lanes, cx: 640 + 16, y0: CA.y0 + 7 });
+  const r = autoCalibrate({ gray: renderRoad({ ...CA, lines: CA_LINES }), w: W, h: H, tracks, laneM: 3.66, cycleM: 14.63, rnd: rng(2) });
+  assert.equal(r.ok, true, JSON.stringify(r.reason) + " " + JSON.stringify(r.checks));
+  const [vx, vy] = r.checks.vanishingPoint;
+  assert.ok(Math.hypot(vx - 640, vy - 120) <= 2, `vanishing point (${vx}, ${vy})`);
+  for (const X of lanes) {
+    const d = roadDist(r.cal, [X, 30], [X, 70], { ...CA, cx: 640 });
+    assert.ok(Math.abs(d / 40 - 1) < 0.02, `lane ${X}: 40 m measured as ${d.toFixed(2)} m`);
+  }
+});
+
+test("the scale is not taken from a dashed line the traffic does not drive beside", () => {
+  // three lanes of traffic between solid lines; the only dashed line is across the median, one lane
+  // from the nearest traffic. On the clip such a line once set the scale several times off, unchecked
+  const W = 1280, H = 720, lines = [{ X: -5.49, dash: [3.66, 14.63] }, { X: -1.83 }, { X: 1.83 }, { X: 5.49 }, { X: 9.15 }];
+  const tracks = synthTracks({ ...CA, lanes: [0, 3.66, 7.32] });
+  const r = autoCalibrate({ gray: renderRoad({ ...CA, lines }), w: W, h: H, tracks, laneM: 3.66, cycleM: 14.63 });
+  assert.equal(r.ok, false, JSON.stringify(r.checks));
+  assert.equal(r.reason, "dashes", JSON.stringify(r.checks));
+  assert.equal(r.checks.dashed, 1, "the dashed line was seen, and not used: " + JSON.stringify(r.checks));
+});
+
+test("a second meeting point of tracks close to an earlier one is the same road, not another", () => {
+  const vps = [{ x: 381, y: 230, inliers: 28 }, { x: 322, y: 233, inliers: 10 }, { x: 900, y: 260, inliers: 8 }];
+  assert.deepEqual(roadDirections(vps, 1280).map((v) => v.x), [381, 900]);
+  assert.deepEqual(roadDirections([], 1280), []);
+});
+
+test("the direction check reads a track the same whichever way the vehicle drove", () => {
+  // the angle between a track and the lanes was taken at the track's last point: next to the
+  // vanishing point for traffic driving away, where a few pixels turn into degrees
+  const W = 1280, H = 720, lanes = [-1.83, 1.83, 5.49], shifted = { ...CA, lanes, cx: 640 + 10, y0: CA.y0 + 4 };
+  const run = (away) => autoCalibrate({ gray: renderRoad({ ...CA, lines: CA_LINES }), w: W, h: H, tracks: synthTracks({ ...shifted, away }), laneM: 3.66, cycleM: 14.63, rnd: rng(2) });
+  const a = run(true), b = run(false);
+  assert.equal(a.checks.trackAngle, b.checks.trackAngle, `away ${a.checks.trackAngle}°, towards ${b.checks.trackAngle}°`);
+  assert.ok(a.checks.trackAngle < 2, `${a.checks.trackAngle}°`);
+});
+
+/* ---------------- real footage: one run of the page on the bundled clip ---------------- */
+import { readFileSync } from "node:fs";
+import { gunzipSync } from "node:zlib";
+
+const fixture = (name) => gunzipSync(readFileSync(new URL(`./fixtures/${name}`, import.meta.url)));
+/** The empty road and the tracked boxes the page had when it calibrated itself on media/i495.webm. */
+function clipRun() {
+  const m = JSON.parse(fixture("i495-autocal.json.gz"));
+  const tracks = m.tracks.map((t) => ({ boxes: t.map(([x0, y0, x1, y1, tt]) => ({ x0, y0, x1, y1, t: tt })) }));
+  return { gray: new Uint8Array(fixture("i495-road.gray.gz")), w: m.w, h: m.h, laneM: m.laneM, cycleM: m.cycleM, tracks };
+}
+const HAND = JSON.parse(readFileSync(new URL("../cameras.json", import.meta.url), "utf8")).cameras.find((c) => c.id === "test-i495");
+
+test("the bundled clip calibrates to within 3% of its hand calibration, whatever the random draw", () => {
+  // On this run the vehicle tracks met at (381, 230) and, a second group of ten, at (322, 233); the
+  // lane markings meet near (340, 210). Before the vanishing point was settled on the markings the
+  // first point failed the lane check on most draws and the second then passed every check with
+  // distances along the road 3.5 times too long; other runs of the same clip simply failed.
+  const c = clipRun(), L = HAND.cycles * HAND.dashCycleM;
+  for (let seed = 1; seed <= 6; seed++) {
+    const r = autoCalibrate({ ...c, rnd: rng(seed) });
+    assert.equal(r.ok, true, `draw ${seed}: ${r.reason} ${JSON.stringify(r.checks)}`);
+    // the hand calibration's zone (3 dash cycles of one lane), measured through the automatic one
+    const H = homography(r.cal.points, [[0, 0], [r.cal.laneM, 0], [r.cal.laneM, r.cal.cycles * r.cal.dashCycleM], [0, r.cal.cycles * r.cal.dashCycleM]]);
+    const [a, b, cc, d] = HAND.points.map(([x, y]) => applyHomography(H, x, y)), dist = (p, q) => Math.hypot(p[0] - q[0], p[1] - q[1]);
+    const along = (dist(a, d) + dist(b, cc)) / 2, across = dist(a, b);
+    assert.ok(Math.abs(along / L - 1) < 0.03, `draw ${seed}: ${L.toFixed(2)} m along the road measured as ${along.toFixed(2)} m, vanishing point ${r.checks.vanishingPoint}`);
+    assert.ok(Math.abs(across / HAND.laneM - 1) < 0.03, `draw ${seed}: the ${HAND.laneM} m lane measured as ${across.toFixed(2)} m`);
+  }
+});

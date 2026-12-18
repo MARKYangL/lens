@@ -358,7 +358,9 @@ await warm.addInitScript(() => {
   const get = CanvasRenderingContext2D.prototype.getImageData;
   CanvasRenderingContext2D.prototype.getImageData = function (...a) { const d = get.apply(this, a); if (this.canvas.width === 160 && left > 0) { left--; d.data.fill(0); } return d; };
 });
-await warm.goto(`${BASE}/traffic.html?src=live&cam=test-i495&video=media/i495.webm&lang=en`);
+// (with the background detector: the network's download and warm-up would add its own delay, which
+// depends on the machine and is not what this is about)
+await warm.goto(`${BASE}/traffic.html?src=live&cam=test-i495&video=media/i495.webm&det=classic&lang=en`);
 await warm.waitForFunction(() => window.__traffic && window.__traffic.mode === "live" && window.__traffic.moved.value === false && window.__traffic.mediaSeconds > 0.5, null, { timeout: 120000, polling: 250 });
 const wm = await warm.evaluate(() => window.__traffic);
 check(wm.moved.ever && wm.time < 15, `black frames while the decoder warms up are re-checked within seconds: measuring from ${wm.time.toFixed(1)} s (was 30+ s)`);
