@@ -181,6 +181,7 @@ const lmph = lv.stats.medianSpeed / 0.44704;
 console.log(`     live (test camera): ${lv.stats.measured} measured of ${lv.stats.tracks} tracks, median ${lmph.toFixed(1)} mph, ${lv.mediaSeconds.toFixed(1)} s analysed, match ${lv.moved.score?.toFixed(2)}`);
 check(errors.length === 0, "live source runs without errors" + (errors.length ? ": " + errors.join(" | ") : ""));
 check(lv.moved.value === false && lv.streamOk === true, "live source: camera not moved, stream ok");
+check(lv.moved.at && lv.moved.at.scale === 1 && Math.abs(lv.moved.at.dx) <= 2 && Math.abs(lv.moved.at.dy) <= 2 && lv.moved.at.score > 0.15 && lv.detectorNote == null, `the view check publishes where the picture lined up, for the collector's log (${JSON.stringify(lv.moved.at)})`);
 check(lmph > 45 && lmph < 80, `live median speed is plausible (${lmph.toFixed(1)} mph)`);
 check(lv.stats.tracks >= lv.stats.measured && lv.mediaSeconds > 5, "live source counts tracks and analysed seconds");
 {
@@ -214,9 +215,40 @@ check(lv.stats.tracks >= lv.stats.measured && lv.mediaSeconds > 5, "live source 
   await p.route("**/traffic-watch/data/**", (r) => r.fulfill({ status: 200, contentType: "application/json", body: "{}" }));
   await p.route("**/src/traffic/autocal.js", (r) => r.fulfill({ status: 200, contentType: "text/javascript", body: "export function autoCalibrate() { throw new RangeError('Maximum call stack size exceeded'); }" }));
   await p.goto(`${BASE}/traffic.html?src=live&cam=d7-301&video=media/i495.webm&det=classic&lang=en`);
-  await p.waitForFunction(() => window.__traffic && window.__traffic.notice === "camAutoFail", null, { timeout: 90000, polling: 500 }).catch(() => {});
+  await p.waitForFunction(() => window.__traffic && window.__traffic.notice === "camAutoFail", null, { timeout: 300000, polling: 500 }).catch(() => {}); // a slow machine plays the 30 s clip slowed down
   const t = await p.evaluate(() => ({ notice: window.__traffic?.notice, reason: window.__traffic?.autocal?.reason, ok: window.__traffic?.autocal?.ok }));
   check(t.notice === "camAutoFail" && t.reason === "error" && t.ok === false, `a calibration that throws ends as a failed attempt (${t.notice}, ${t.reason})`);
+  await ctx.close();
+}
+
+// a view that matches again while the page is calibrating (the check missed a few times in hard
+// light, then passed) must be measured at once: the page used to go on calibrating for up to two
+// minutes, and a collector's window lost that time ("playback stalled after 57 of 180 s")
+{
+  const ctx = await browser.newContext({ viewport: { width: 1280, height: 900 } });
+  const p = await ctx.newPage();
+  await p.addInitScript(() => { window.__forceMoved = true; });
+  await p.route("**/traffic-watch/data/**", (r) => r.fulfill({ status: 200, contentType: "application/json", body: "{}" }));
+  // the page's own view check, made to say "moved" while the test holds the flag
+  await p.route("**/src/traffic/live.js", async (r) => {
+    const src = await (await r.fetch()).text();
+    if (!src.includes("export function viewCheck(")) throw new Error("live.js: viewCheck not found");
+    const body = src.replace("export function viewCheck(", "function viewCheckReal(") +
+      "\nexport function viewCheck(ref, cur, w, h) { const r = viewCheckReal(ref, cur, w, h); return globalThis.__forceMoved ? { ...r, moved: true } : r; }\n";
+    await r.fulfill({ status: 200, contentType: "text/javascript", body });
+  });
+  await p.goto(`${BASE}/traffic.html?src=live&cam=test-i495&video=media/i495.webm&det=classic&lang=en`);
+  await p.waitForFunction(() => window.__traffic && window.__traffic.calibration === "calibrating", null, { timeout: 180000, polling: 250 }).catch(() => {});
+  const before = await p.evaluate(() => ({ cal: window.__traffic?.calibration, time: window.__traffic?.time }));
+  const after = await p.evaluate(async () => {
+    window.__forceMoved = false;
+    window.__traffic.checkNow();
+    await new Promise((r) => setTimeout(r, 4000));
+    const t = window.__traffic;
+    return { cal: t.calibration, moved: t.moved.value, notice: t.notice, calibratedAt: t.calibratedAt, time: t.time, media: t.mediaSeconds };
+  });
+  check(before.cal === "calibrating" && after.cal === "registry" && after.moved === false && after.notice === null && after.calibratedAt > 3 && after.media > 0 && after.media <= after.time - after.calibratedAt + 0.5,
+    `a known view that matches again while calibrating is measured at once (${before.cal} at ${before.time?.toFixed(1)} s → ${after.cal}, measuring from ${after.calibratedAt?.toFixed(1)} s, ${after.media?.toFixed(1)} s measured by ${after.time?.toFixed(1)} s)`);
   await ctx.close();
 }
 

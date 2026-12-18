@@ -85,13 +85,10 @@ function edges(gray, w, h) {
 
 const SCALES = [0.87, 0.93, 1, 1.07, 1.15];
 const SHIFT_X = 8, SHIFT_Y = 6, MARGIN = 12;
-/** Below this best alignment score nothing lines up at all. A night frame can score 0.27 at the
- * right place, so this only catches frames with no structure in common. */
+/** Below this best alignment score nothing lines up at all: unrelated pictures reach 0.10 at most,
+ * while the calibrated view scores 0.22 on a night frame a pixel off its reference, 0.3 to 0.4 on a
+ * busy day with hard shadows and 0.85 in the reference's own light. */
 const MIN_MATCH = 0.15;
-/** The best alignment must stand out from all the others tried by this many standard deviations: an
- * unmoved camera peaks sharply where it is, day (7.5) or night (3.8); an unrelated scene peaks
- * nowhere (2–2.6), wherever its best happens to fall. */
-const MIN_PEAK = 3;
 
 /**
  * Is `cur` (the live frame) the calibrated view `ref`? Both are w x h grayscale thumbnails.
@@ -99,8 +96,11 @@ const MIN_PEAK = 3;
  * a turned camera, this finds where the live frame lines up best with the reference over small
  * shifts and zooms: a camera that has not moved lines up best where it is, however dim, and one
  * that was panned, tilted or zoomed lines up best somewhere else. Moved if the best alignment is
- * not the identity (within 2 px, scale 1), or it is no clear peak among all the alignments tried, or
- * nothing lines up at all.
+ * not the identity (within 2 px, scale 1), or nothing lines up at all.
+ * How sharply the best stands out from the other alignments (`peak`, in standard deviations) is
+ * reported but decides nothing: it was required to reach 3 at first, which the calibrated view
+ * itself failed in hard light or a pixel off its reference (2.5 to 2.9), while unrelated pictures
+ * reached 3.2. Where the best alignment falls and what it scores tell the two apart; the peak does not.
  * Returns { moved, score (at identity), best: { score, scale, dx, dy }, peak }.
  */
 export function viewCheck(ref, cur, w, h) {
@@ -130,7 +130,7 @@ export function viewCheck(ref, cur, w, h) {
   }
   const mean = sum / n, sd = Math.sqrt(Math.max(1e-12, sum2 / n - mean * mean)), peak = (best.score - mean) / sd;
   const identity = best.scale === 1 && Math.abs(best.dx) <= 2 && Math.abs(best.dy) <= 2;
-  return { moved: !identity || peak < MIN_PEAK || best.score < MIN_MATCH, score, best, peak };
+  return { moved: !identity || best.score < MIN_MATCH, score, best, peak };
 }
 
 /**

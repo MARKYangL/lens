@@ -238,7 +238,10 @@ function calibratingFrame(t, source) {
  *  its second half is played again from the start, so most of it is measured. */
 function recordingEnded(v) {
   if (v !== video || state.mode !== "live") return;
-  if (auto.phase === "calibrating") tryAutoCalibration(v.currentTime, v, true);
+  if (auto.phase === "calibrating") {
+    tryAutoCalibration(v.currentTime, v, true);
+    publishLive(v.currentTime); // no frame follows to report how that last attempt went
+  }
   if (calSource === "auto" && live.calibratedAt > (v.duration || 0) / 2) {
     live.calibratedAt = 0; live.seconds = 0;
     v.currentTime = 0; v.play().catch(() => {});
@@ -527,12 +530,18 @@ function knownViews() {
   return views;
 }
 function useView(view, t) {
-  if (calKey === view.key) return;
+  const same = calKey === view.key;
+  // the view in use, confirmed once more: nothing changes
+  if (same && auto.phase == null && !live.moved.value) return;
+  // a known view, new or the one in use after a spell away from it (the check missed it, or a
+  // calibration of what looked like a new view was under way): measure it from now
   stopAuto();
   live.seconds = 0; live.calibratedAt = t;
-  calSource = view.source; calKey = view.key; flow = view.flow || null;
-  useCalibration(view.cal);
-  useExtraRoads(view.roads);
+  if (!same) {
+    calSource = view.source; calKey = view.key; flow = view.flow || null;
+    useCalibration(view.cal);
+    useExtraRoads(view.roads);
+  }
   resetAnalysis(true);
 }
 
@@ -558,8 +567,10 @@ function checkView(v) {
     let c = viewCheck(view.ref, g, ...view.refSize);
     const recent = recentRef.get(view.key);
     if (c.moved && recent) { const r = viewCheck(recent, g, ...view.refSize); if (!r.moved) c = r; }
-    if (!c.moved) { moved = { value: false, reason: null, score: c.score }; match = view; recentRef.set(view.key, g); break; }
-    if (!moved || moved.reason === "size") moved = { value: true, reason: "scene", score: c.score };
+    // where the picture lined up best, for a collector's log (numbers only)
+    const at = { score: +c.best.score.toFixed(3), scale: c.best.scale, dx: c.best.dx, dy: c.best.dy };
+    if (!c.moved) { moved = { value: false, reason: null, score: c.score, at }; match = view; recentRef.set(view.key, g); break; }
+    if (!moved || moved.reason === "size") moved = { value: true, reason: "scene", score: c.score, at };
   }
   if (!moved) {
     if (!auto.forced) return; // no reference (moved stays "reference"): never measure blind
@@ -817,10 +828,11 @@ function track(t, blobs, source) {
  * more than NN_SLOW_MS per detection uses the background detector instead. ?det=classic forces the
  * background detector, ?det=nn the network (no fallback, for tests).
  */
+let nnWhy = null; // why the network is not the detector, once it has been given up
 function nnOff(why) {
   if (nnState === "off") return;
   dbg("vehicle detector: background (" + why + ")");
-  nnState = "off"; net = null;
+  nnState = "off"; net = null; nnWhy = String(why);
   resetAnalysis(true);
 }
 /** True when WebGL is a software emulation (no GPU): the shader engine would crawl there. */
@@ -1124,7 +1136,7 @@ function updateVideoStats(t) {
 /** window.__traffic for a live camera: read by the collector, which keeps only these numbers. */
 function publishLive(t, measured = [...records.values()].filter((r) => r.speed != null)) {
   window.__traffic = {
-    mode: "live", cam: cam.id, detector: detectorName(), time: t, calibration: calibration(), autocal: auto.last, calibrationPoints: { points: cal.points, cycles: cal.cycles, dashCycleM: cal.cycleM, laneM: cal.laneM }, calibratedAt: live.calibratedAt,
+    mode: "live", cam: cam.id, detector: detectorName(), detectorNote: nnState === "off" ? nnWhy : null, time: t, calibration: calibration(), autocal: auto.last, calibrationPoints: { points: cal.points, cycles: cal.cycles, dashCycleM: cal.cycleM, laneM: cal.laneM }, calibratedAt: live.calibratedAt,
     preset: calSource === "auto" && autoRef && calKey === autoRef.key ? { ...autoRef, ref: b64(autoRef.ref) } : null, // learned in this visit: worth keeping
     mediaSeconds: live.seconds, streamOk: live.ok, moved: { ...live.moved }, notice: notice(), shown: live.shown, night: live.night,
     stats: stats || { tracks: 0, measured: 0, meanSpeed: null, medianSpeed: null, towards: 0, away: 0, violations: 0 },
