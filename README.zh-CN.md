@@ -170,7 +170,7 @@ present pass ──► canvas: before/after split, mirroring for selfie cameras
 ```bash
 npm test                                       # 单元测试（Node 20+，无需安装依赖）
 npm run serve                                  # 然后在另一个终端里运行：
-BASE=http://localhost:8000 npm run e2e         # 浏览器测试（需要 Playwright）
+BASE=http://localhost:8000 npm run e2e         # 浏览器测试（需要 Playwright；每周有工作流自动运行，也可手动触发）
 BASE=http://localhost:8000 npm run a11y        # 浏览器里的无障碍检查（CI 中和单元测试一起运行）
 ```
 

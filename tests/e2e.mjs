@@ -259,14 +259,20 @@ check(lv.stats.tracks >= lv.stats.measured && lv.mediaSeconds > 5, "live source 
 // time different vehicles (2 to 8 of them), and their medians differ by up to 13% with the same geometry
 errors.length = 0;
 await page.goto(`${BASE}/traffic.html?src=live&cam=test-i495&video=media/i495.webm&det=classic&autocal=1&lang=en`);
+// The wait also ends when the clip has ended without a calibration: nothing more would happen then,
+// and the check below says why (this used to hang for the full 15 minutes instead)
 await page.waitForFunction(() => {
   const t = window.__traffic, v = document.querySelector("video");
-  if (t && t.calibration === "auto" && v && v.currentTime < 5) window.__replayed = true;
-  return window.__replayed && v.ended;
+  if (!t || !v) return false;
+  if (t.calibration === "auto" && v.currentTime < 5) window.__replayed = true;
+  // over several polls: the last attempt runs in the "ended" handler, a moment after the flag is set
+  window.__gaveUp = v.ended && !window.__replayed && t.calibration !== "auto" ? (window.__gaveUp || 0) + 1 : 0;
+  return (window.__replayed && v.ended) || window.__gaveUp >= 4;
 }, null, { timeout: 900000, polling: 500 });
 const ac = await page.evaluate(() => window.__traffic);
 const amph = ac.stats.medianSpeed / 0.44704;
-{
+check(ac.calibration === "auto", `the clip is calibrated automatically on its first pass (${ac.calibration}${ac.autocal && !ac.autocal.ok ? `: ${ac.autocal.reason}, ${JSON.stringify(ac.autocal.checks)}` : ""})`);
+if (ac.calibration === "auto") {
   const { homography, applyHomography } = await import("../src/traffic/vision.js");
   const L = ac.calibrationPoints.cycles * ac.calibrationPoints.dashCycleM, m = ac.calibrationPoints.laneM;
   const H = homography(ac.calibrationPoints.points, [[0, 0], [m, 0], [m, L], [0, L]]);

@@ -1,0 +1,27 @@
+name: e2e
+# The full browser suite (tests/e2e.mjs): every filter, the CPU/GPU comparison, the simulated road,
+# the recorded clip, the live source with its view checks and automatic calibration, and the neural
+# network. About ten minutes on four cores; WebGL is emulated on the runner. By hand and weekly,
+# not on every push.
+on:
+  workflow_dispatch:
+  schedule:
+    - cron: "41 9 * * 3"
+jobs:
+  e2e:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+      - uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444 # v5
+        with:
+          node-version: 22
+      - name: browser (the site itself has no dependencies; Playwright is only for the tests)
+        run: |
+          npm install --no-save playwright@1.63.0
+          npx playwright install --with-deps chromium
+      - name: serve the folder and run the suite
+        run: |
+          python3 -m http.server 8000 >/dev/null 2>&1 &
+          timeout 20 sh -c 'until curl -s -o /dev/null http://localhost:8000/; do sleep 0.2; done'
+          npm run e2e

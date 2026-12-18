@@ -170,7 +170,7 @@ Some design decisions:
 ```bash
 npm test                                       # unit tests (Node 20+, no install needed)
 npm run serve                                  # then, in another terminal:
-BASE=http://localhost:8000 npm run e2e         # browser test (needs Playwright)
+BASE=http://localhost:8000 npm run e2e         # browser test (needs Playwright; also a weekly workflow, and by hand)
 BASE=http://localhost:8000 npm run a11y        # accessibility check in a browser (runs in CI with the unit tests)
 ```
 
