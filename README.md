@@ -113,7 +113,7 @@ When the camera shows a view the registry does not know, the page works out a ca
 
 ### Accuracy
 
-Typical results on fixed seeds in headless Chromium: 100% of plates read correctly (17/17 and 22/22), mean speed error 0.6–0.9%, and every double-line crossing caught (4/4 and 6/6) with no false alarms. The e2e test requires at least 90% plate accuracy and a speed error under 3%.
+Results on three fixed seeds (11, 7 and 3) in headless Chromium, one simulated minute each: every plate read correctly (35/35, 34/34 and 35/35), mean speed error 1.1%, 0.7% and 0.9% over 30 vehicles each, and 17 of 18 double-line crossings caught (7/7, 4/5 and 6/6) with no false alarms. The one missed crossing is in the first 12 seconds of its run. The e2e test requires at least 90% plate accuracy and a speed error under 3%.
 
 | File | Role |
 |---|---|
