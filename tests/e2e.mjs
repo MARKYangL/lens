@@ -205,6 +205,7 @@ check(lv.stats.tracks >= lv.stats.measured && lv.mediaSeconds > 5, "live source 
   const hourly = page.locator("#hourly");
   const txt = (await hourly.isVisible()) ? await hourly.textContent() : "";
   check(/61\.3 mph/.test(txt) && /85 vehicles/.test(txt) && /63\.2 mph/.test(txt), `the camera's hourly results from Traffic Watch are shown without waiting (${txt.slice(0, 120)})`);
+  check(/\(Dec 10, 2:17 PM PT\)/.test(txt), "their time is the camera's (Pacific), named as on Traffic Watch, not the visitor's");
 }
 
 // a calibration that throws (a stack overflow on a wide view, found on a live camera) must end as a

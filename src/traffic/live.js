@@ -215,3 +215,15 @@ export function hasMoved(boxes) {
   const h = boxes.reduce((s, b) => s + (b.y1 - b.y0), 0) / boxes.length;
   return Math.hypot(bx - ax, by - ay) > Math.max(6, 0.5 * h);
 }
+
+/** The registry's cameras are Caltrans cameras: their clock is Pacific time. */
+export const CAMERA_ZONE = "America/Los_Angeles";
+/**
+ * A measurement's time as the camera's clock shows it, with the zone named ("Dec 10, 2:17 PM PT"),
+ * the way Traffic Watch prints it: a visitor in another zone reads the same hour on both sites.
+ */
+export function cameraTime(iso, lang) {
+  const zh = lang === "zh";
+  const when = new Intl.DateTimeFormat(zh ? "zh-CN" : "en-US", { timeZone: CAMERA_ZONE, month: "short", day: "numeric", hour: "numeric", minute: "2-digit" }).format(new Date(iso));
+  return `${when} ${zh ? "太平洋时间" : "PT"}`;
+}

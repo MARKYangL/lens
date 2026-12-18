@@ -293,3 +293,13 @@ test("movement is judged against the box's size: a large near box needs more tha
   assert.equal(hasMoved([box(500, 500, 120), box(505, 506, 120)]), false);
   assert.equal(hasMoved([box(500, 500, 120), box(520, 560, 120)]), true);
 });
+
+import { cameraTime } from "../src/traffic/live.js";
+
+test("a scheduled measurement's time is given in the camera's zone and says so, as Traffic Watch does", () => {
+  // 22:17 UTC on a December day is 2:17 PM in Los Angeles, whatever zone the visitor is in
+  assert.equal(cameraTime("2026-12-10T22:17:00.000Z", "en"), "Dec 10, 2:17 PM PT");
+  assert.equal(cameraTime("2026-12-10T22:17:00.000Z", "zh"), "12月10日 14:17 太平洋时间");
+  // in summer the same zone is 7 hours behind UTC
+  assert.equal(cameraTime("2026-07-01T05:30:00.000Z", "en"), "Jun 30, 10:30 PM PT");
+});

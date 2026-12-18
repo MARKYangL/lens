@@ -8,7 +8,7 @@ import { createHighway, CAMERA, project, groundZ, groundX, ZONE, DASH_CYCLE, DOU
 import { createDetector } from "./detector.js";
 import { components, createTracker, createAnalyzer, iou, readPlate, normalizeGlyph, homography, applyHomography, fitResidual, roadBlobs, stationary, splitTall, DIGITS, LETTERS } from "./vision.js";
 import { T_STRINGS } from "./strings.js";
-import { nextRate, parseCameras, viewCheck, blankFrame, isNight, wrongWay, refSize, liveThresholdMph, speedingDiff, hasMoved } from "./live.js";
+import { nextRate, parseCameras, viewCheck, blankFrame, isNight, wrongWay, refSize, liveThresholdMph, speedingDiff, hasMoved, cameraTime } from "./live.js";
 import { autoCalibrate } from "./autocal.js";
 import { detectLang, LANG_KEY } from "../i18n.js";
 
@@ -496,7 +496,7 @@ function renderHourly() {
   const box = $("#hourly"), c = hourly && cam ? hourly.cams[cam.id] : null, last = c && c.latest;
   box.hidden = !last;
   if (!last) return;
-  const when = new Date(last.t).toLocaleString(state.lang === "zh" ? "zh-CN" : "en-US", { month: "short", day: "numeric", hour: "numeric", minute: "2-digit" });
+  const when = cameraTime(last.t, state.lang);
   const line = last.status === "ok" && last.speedMph
     ? tr("hourlyOk").replace("{p50}", `<b>${last.speedMph.p50} mph</b>`).replace("{n}", last.vehicles)
     : tr("hourlySkip").replace("{why}", tr("skip_" + (last.reason || "error")));
