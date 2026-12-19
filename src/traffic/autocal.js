@@ -103,8 +103,8 @@ export function ridgeResponse(gray, w, h) {
  * spacing needs it); the strength that decides what is a line uses only the nearer rows, where
  * neighbouring lines (a double line) are apart.
  */
-function raySampler(ridge, w, h, vp, rowStep = 1) {
-  const yb = h - 1, yTop = Math.max(0, Math.ceil(vp.y + 0.15 * (yb - vp.y))), yNear = Math.max(yTop, Math.ceil(vp.y + 0.45 * (yb - vp.y)));
+function raySampler(ridge, w, h, vp, rowStep = 1, fromRow = null) {
+  const yb = h - 1, yTop = Math.max(0, Math.ceil(vp.y + 0.15 * (yb - vp.y))), yNear = fromRow ?? Math.max(yTop, Math.ceil(vp.y + 0.45 * (yb - vp.y)));
   const sample = (x, y) => {
     if (x < 0 || x > w - 1.001) return NaN;
     const i = x | 0, f = x - i, k = y * w + i;
@@ -127,8 +127,8 @@ function raySampler(ridge, w, h, vp, rowStep = 1) {
  * over the bottom row's columns. Rays from the point where the markings really meet run along them
  * (a few strong columns); from a point beside it they cross the markings and the strength smears.
  */
-function raySharpness(ridge, w, h, vp, region) {
-  const { along } = raySampler(ridge, w, h, vp, 2);
+function raySharpness(ridge, w, h, vp, region, fromRow = null) {
+  const { along } = raySampler(ridge, w, h, vp, 2, fromRow);
   let e = 0, n = 0;
   for (let xb = region[0]; xb <= region[1]; xb += 1) { const v = along(xb); e += v * v; n++; }
   return n ? e / n : 0;
@@ -150,7 +150,11 @@ export const SAME_ROAD = 0.1;
  */
 export function refineVanishingPoint(ridge, w, h, vp, { region = [-0.25 * w, 1.25 * w], radius = REFINE_REACH * w } = {}) {
   const seen = new Map();
-  const sharp = (x, y) => { const key = x * 65536 + y; let v = seen.get(key); if (v === undefined) seen.set(key, (v = raySharpness(ridge, w, h, { x, y }, region))); return v; };
+  // every candidate is scored on the same rows: rows chosen from each candidate's own height made a
+  // lower point score on fewer, nearer rows, where the lines are wider and brighter, and the climb
+  // settled 3 px below where the simulator's markings meet (distances 0.55% short, against 0.26%)
+  const fromRow = raySampler(ridge, w, h, vp).yNear;
+  const sharp = (x, y) => { const key = x * 65536 + y; let v = seen.get(key); if (v === undefined) seen.set(key, (v = raySharpness(ridge, w, h, { x, y }, region, fromRow))); return v; };
   const x0 = Math.round(vp.x), y0 = Math.round(vp.y), inReach = (x, y) => Math.hypot(x - x0, y - y0) <= radius;
   let x = x0, y = y0, best = sharp(x, y), moved = false;
   const step = (nx, ny) => { const v = inReach(nx, ny) ? sharp(nx, ny) : -1; if (v > best) { x = nx; y = ny; best = v; moved = true; return true; } return false; };
