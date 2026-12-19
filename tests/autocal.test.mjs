@@ -340,6 +340,25 @@ test("the bundled clip calibrates to within 3% of its hand calibration, whatever
   }
 });
 
+test("on the simulator's own picture the distances along the road come out within 0.4%", () => {
+  // The empty road and the tracks the page had when it calibrated itself on the simulator (seed 11),
+  // where the camera is known: rows map to distance as Z = f h / (y - y0), pixel centres at +0.5.
+  // Each candidate vanishing point used to be scored on rows chosen from its own height, so a lower
+  // point scored on fewer, nearer and brighter rows; the climb settled at (638, -57) against the
+  // true (639.5, -60.5) and distances came out 0.55% short; scored on the same rows it settles at
+  // (639, -58), 0.26% short
+  const m = JSON.parse(fixture("sim-autocal.json.gz"));
+  const tracks = m.tracks.map((t) => ({ boxes: t.map(([x0, y0, x1, y1, tt]) => ({ x0, y0, x1, y1, t: tt })) }));
+  const c = { gray: new Uint8Array(fixture("sim-road.gray.gz")), w: m.w, h: m.h, laneM: m.laneM, cycleM: m.cycleM, tracks };
+  const Z = (y) => (1500 * 5) / (y + 0.5 + 60);
+  for (let seed = 1; seed <= 4; seed++) {
+    const r = autoCalibrate({ ...c, rnd: rng(seed) });
+    assert.equal(r.ok, true, `draw ${seed}: ${r.reason} ${JSON.stringify(r.checks)}`);
+    const p = r.cal.points, L = r.cal.cycles * r.cal.dashCycleM, truth = (Z(p[3][1]) - Z(p[0][1]) + Z(p[2][1]) - Z(p[1][1])) / 2;
+    assert.ok(Math.abs(L / truth - 1) < 0.004, `draw ${seed}: ${truth.toFixed(2)} m called ${L} m (${((L / truth - 1) * 100).toFixed(2)}%), vanishing point ${r.checks.vanishingPoint}`);
+  }
+});
+
 /* ---------------- the measurement zone goes where the traffic is tracked ---------------- */
 // A vehicle is timed when it crosses most of the zone and then leaves it. The zone used to start at a
 // fixed row near the bottom of the picture: on the bundled clip most vehicles leave by the side of
