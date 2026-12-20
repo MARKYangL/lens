@@ -171,6 +171,10 @@ select option { background: var(--card); color: var(--fg); }
 .cols > div, .cols > section, .cols > article { background: var(--card); border-radius: 14px; padding: 16px; }
 .cols h3 { font-size: 17px; font-weight: 600; margin-bottom: 6px; }
 .cols p { color: var(--muted); font-size: 15px; line-height: 1.47; }
+/* How it works: running text with small headings, one readable column, no cards */
+.how .cols { display: block; max-width: 720px; }
+.how .cols > article { background: none; border-radius: 0; padding: 0; }
+.how .cols > article + article { margin-top: 20px; }
 .foot { display: flex; justify-content: space-between; padding: 20px 24px; color: var(--muted); font-size: 13px; border-top: 0.5px solid var(--line); margin: 24px auto 0; max-width: 1440px; }
 
 @media (max-width: 960px) {
