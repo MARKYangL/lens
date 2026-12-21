@@ -181,7 +181,7 @@ let scene, video, tracker, analyzer, templates, records, log, stats;
 // and the simulator scored against ground truth).
 // a busy freeway gives enough straight tracks in half a minute; quieter views get two more tries
 const AUTO = { first: 30, retry: [60, 120], wait: 600, minBoxes: 5, presets: 3 };
-const auto = { forced: params.get("autocal") === "1", phase: null, since: 0, attempt: 0, retryAt: 0, tracker: null, boxes: new Map(), last: null, failThumb: null };
+const auto = { forced: params.get("autocal") === "1", phase: null, since: 0, attempt: 0, retryAt: 0, tracker: null, boxes: new Map(), nn: false, last: null, failThumb: null };
 /** Where the calibration in use comes from: "registry" | "auto" | "calibrating" | null (hand or simulator). */
 let calSource = null, calKey = null, flow = null;
 const calibration = () => (auto.phase === "calibrating" ? "calibrating" : calSource);
@@ -217,22 +217,38 @@ function savePreset(id, p) {
   } catch { /* storage full or blocked: the calibration still applies to this visit */ }
 }
 function startAuto(t) {
-  Object.assign(auto, { phase: "calibrating", since: t, attempt: 0, tracker: createTracker(), boxes: new Map() });
+  Object.assign(auto, { phase: "calibrating", since: t, attempt: 0, tracker: createTracker(), boxes: new Map(), nn: false });
+  if (nnTracking()) calibrateWithNetwork(t);
 }
 function stopAuto() { auto.phase = null; auto.tracker = null; auto.boxes = new Map(); }
 /** One frame while calibrating: vehicles are tracked, nothing is measured. */
-function calibratingFrame(t, source) {
-  const mask = det.process(source);
+function calibratingFrame(t, source, adv = 1, srcFps = 15) {
+  const mask = det.process(source); // the background model becomes the empty road
   if (!det.ready) return;
-  const blobs = components(mask, det.maskWidth, det.maskHeight, state.mode === "sim" ? 40 : 12);
+  // On real footage the network finds the vehicles here too, once it is known to run fast enough.
+  // The background's blobs are a poor witness of dense traffic: on the I-105 camera neighbouring
+  // vehicles merged, the boxes jumped from one to the next, and 2 minutes gave 4000 tracks of
+  // which a few dozen were straight, most of them on the wrong road.
+  const nn = real() && nnState !== "off";
+  if (nn) nnFrame(t, source, adv, srcFps, (dets) => { if (auto.phase === "calibrating" && auto.nn) followVehicles(nnCalBlobs(dets), t); });
+  if (!auto.nn) followVehicles(components(mask, det.maskWidth, det.maskHeight, state.mode === "sim" ? 40 : 12), t);
+  // the first attempt waits until it is known which detector the tracks come from
+  if (nn && nnState !== "on") return;
+  const due = [AUTO.first, ...AUTO.retry][auto.attempt];
+  if (t - auto.since >= due) tryAutoCalibration(t, source);
+}
+/** The calibration's tracks: each vehicle's boxes in frame pixels. */
+function followVehicles(blobs, t) {
   for (const tr of auto.tracker.update(blobs, t).tracks) {
     if (tr.missed) continue;
     let b = auto.boxes.get(tr.id);
     if (!b) auto.boxes.set(tr.id, (b = []));
     b.push({ ...toCam(tr.box), t });
   }
-  const due = [AUTO.first, ...AUTO.retry][auto.attempt];
-  if (t - auto.since >= due) tryAutoCalibration(t, source);
+}
+/** From now on the calibration's tracks come from the network: the background's tracks are dropped. */
+function calibrateWithNetwork(t) {
+  Object.assign(auto, { nn: true, since: t, tracker: createTracker({ predict: true, maxMissed: 4 }), boxes: new Map() });
 }
 /** A recording that ends while calibrating is calibrated from what it showed; one calibrated only in
  *  its second half is played again from the start, so most of it is measured. */
@@ -722,7 +738,7 @@ function onVideoFrame(v, t, presented) {
   lastMedia = t;
   lastPresented = presented;
   if (state.mode === "live" && auto.phase === "calibrating") {
-    calibratingFrame(t, v);
+    calibratingFrame(t, v, adv, srcFps);
     live.shown = t;
     publishLive(t);
     return;
@@ -834,6 +850,8 @@ function nnOff(why) {
   dbg("vehicle detector: background (" + why + ")");
   nnState = "off"; net = null; nnWhy = String(why);
   resetAnalysis(true);
+  // a calibration that was following the network's vehicles starts again on the background's
+  if (auto.phase === "calibrating" && auto.nn) Object.assign(auto, { nn: false, since: lastMedia ?? auto.since, tracker: createTracker(), boxes: new Map() });
 }
 /** True when WebGL is a software emulation (no GPU): the shader engine would crawl there. */
 function softwareGL() {
@@ -868,7 +886,7 @@ function nnLoad() {
     .catch((e) => nnOff(e.message));
 }
 /** Called for every analysed video frame while the network may be the detector. */
-function nnFrame(t, source, adv, srcFps) {
+function nnFrame(t, source, adv, srcFps, found = (dets) => track(t, nnBlobs(dets), source)) {
   if (nnState === "idle") nnLoad();
   if (!net) return;
   nnSince += adv;
@@ -882,7 +900,9 @@ function nnFrame(t, source, adv, srcFps) {
   if (pace) setRate(nextRate(video.playbackRate, nnSince / k));
   nnSince = 0;
   const gen = nnGen, t0 = performance.now();
-  net.detectAsync(source, nnCrop()).then((dets) => {
+  // while calibrating, the roadway is not known yet: the whole picture
+  const crop = auto.phase === "calibrating" ? { x: 0, y: 0, w: det.width, h: det.height } : nnCrop();
+  net.detectAsync(source, crop).then((dets) => {
     if (gen !== nnGen || !net) return;
     const done = performance.now(), ms = done - t0;
     nnMs = nnMs == null ? ms : nnMs * 0.8 + ms * 0.2;
@@ -896,11 +916,12 @@ function nnFrame(t, source, adv, srcFps) {
       if (median > NN_SLOW_MS && detParam !== "nn") { nnOff(`${median.toFixed(0)} ms per detection`); return; }
       nnState = "on";
       resetAnalysis(true);
+      if (auto.phase === "calibrating") calibrateWithNetwork(t);
       // a recording starts at the pace the network keeps, rather than settling there from 1×
       if (!liveStream()) setRate((0.9 * k * 1000) / (srcFps * median));
       return;
     }
-    track(t, nnBlobs(dets), source);
+    found(dets);
   }).catch((e) => nnOff(e.message));
 }
 /** Which detector the numbers come from: "nn", "classic", or null while undecided. */
@@ -910,6 +931,11 @@ function nnBlobs(dets) {
   const k = det.scale;
   const blobs = dets.map((d) => ({ x0: d.x0 / k, y0: d.y0 / k, x1: d.x1 / k - 1, y1: d.y1 / k - 1, area: ((d.x1 - d.x0) * (d.y1 - d.y0)) / (k * k), score: d.score }));
   return roadBlobs(blobs, (cx, cy) => applyHomography(cal.H, cx, cy), k, { z: [-30, FAR_M], x: cal.roi && cal.roi.x ? cal.roi.x : [-Infinity, Infinity], maxWidth: Infinity });
+}
+/** Network boxes → blobs in mask pixels, anywhere in the picture (while calibrating). */
+function nnCalBlobs(dets) {
+  const k = det.scale;
+  return dets.map((d) => ({ x0: d.x0 / k, y0: d.y0 / k, x1: d.x1 / k - 1, y1: d.y1 / k - 1, area: ((d.x1 - d.x0) * (d.y1 - d.y0)) / (k * k), score: d.score }));
 }
 /** The part of the frame the network looks at: the calibrated roadway, from near to far. */
 function nnCrop() {

@@ -406,3 +406,65 @@ test("on the bundled clip the zone sits where most of the calibrating tracks cro
   const n = timedBy(r.cal, c.tracks, c.w, c.h);
   assert.ok(n >= 20, `${n} tracks would be timed (zone rows ${r.cal.points[2][1]} to ${r.cal.points[0][1]}, ${r.cal.cycles} cycles); the zone at the bottom of the picture timed 4`);
 });
+
+/* ---------------- a road seen from the side that bends further up (found on the I-105 camera) ---------------- */
+// The I-105 camera looks across the freeway at an angle, the road bends a little way up the picture,
+// a ramp runs beside it and a merge lane joins it. Tracks there met 180 px from where the markings
+// meet, the climb on the markings stopped 150 px too low, the far dashes were the bend's, and the
+// calibration failed on every attempt.
+import { straightPart, separateRoads, rayDashScale } from "../src/traffic/autocal.js";
+
+const baseOf = (b) => [(b.x0 + b.x1) / 2, b.y1];
+
+test("a track counts for as far from its nearer end as it runs straight", () => {
+  // straight from the bottom of the picture up to row 400, then bending 0.5 px further left on every row
+  const box = (x, y) => ({ x0: x - 20, x1: x + 20, y0: y - 30, y1: y });
+  const path = Array.from({ length: 40 }, (_, j) => { const y = 700 - j * 12, x = 900 - 0.5 * (700 - y) - (y < 400 ? 0.004 * (400 - y) ** 2 : 0); return box(x, y); });
+  const away = straightPart(path, baseOf, 1.5), towards = straightPart([...path].reverse(), baseOf, 1.5);
+  assert.ok(away.length >= 25 && away.length < 33, `${away.length} boxes kept`);
+  assert.equal(away[0], path[0], "from the nearer end");
+  assert.equal(towards.length, away.length);
+  assert.equal(towards.at(-1), path[0], "the nearer end is the last box of a vehicle driving towards the camera");
+  const line = path.slice(0, 25);
+  assert.equal(straightPart(line, baseOf, 1.5), line, "a straight track keeps every box");
+});
+
+test("tracks of a ramp beside the road that pass near its vanishing point are told apart", () => {
+  // twelve tracks of the road, meeting at (640, 100), and eight of a ramp far to the left whose
+  // lines meet at (300, 160) and pass within a few pixels of (640, 100) as well
+  const seg = (xb, yb, vx, vy, k) => ({ x0: xb, y0: yb, x1: xb + (vx - xb) * k, y1: yb + (vy - yb) * k, t: { boxes: [{ x0: xb - 30, x1: xb + 30, y0: yb - 40, y1: yb }] } });
+  const road = Array.from({ length: 12 }, (_, i) => seg(700 + i * 30, 700, 640, 100, 0.5));
+  const ramp = Array.from({ length: 8 }, (_, i) => seg(-1800 - i * 40, 700 + i * 2, 300, 160, 0.9)).map((s) => ({ ...s, x0: s.x0 + 1900, y0: s.y0 - 470 }));
+  const vp = { x: 640, y: 100, inliers: 20, segments: [...road, ...ramp] };
+  const out = separateRoads(vp, 1280, 720, { rnd: rng(4), tolerance: 3 });
+  assert.equal(out.length, 2, JSON.stringify(out.map((o) => [o.x, o.y, o.inliers])));
+  assert.ok(Math.hypot(out[0].x - 640, out[0].y - 100) < 1 && out[0].inliers === 12, JSON.stringify([out[0].x, out[0].y, out[0].inliers]));
+  // and tracks of one road are left as they are, however wide apart its lanes
+  assert.deepEqual(separateRoads({ ...vp, segments: road }, 1280, 720), [{ ...vp, segments: road }]);
+});
+
+test("the dash scale of a line that leaves its ray further up comes from the nearer part", () => {
+  // a dashed line on the nearer half of the ray (Z = k / s, 3.66 m of every 14.63 m), and beyond the
+  // bend whatever the ray crosses: bright patches at random
+  const vp = { x: 640, y: 0 }, yb = 719, k = 120000, r = rng(8);
+  const s0 = 108, len = 719, profile = new Float32Array(len - s0 + 1);
+  for (let s = s0; s <= len; s++) {
+    const Z = k / s;
+    profile[s - s0] = s > 0.42 * len ? ((Z % 14.63) < 3.66 ? 40 : 0) : r() < 0.3 ? 20 + 30 * r() : 0;
+  }
+  const ray = { x: 640, profile, s0 };
+  const d = rayDashScale(ray, vp, yb, 14.63);
+  assert.ok(d && Math.abs(d.k / k - 1) < 0.03, `k ${d && d.k.toFixed(0)} against ${k}`);
+});
+
+test("a merge lane beside the traffic does not fail the lane check", () => {
+  // a 5.9 m lane right of the road (a lane joining it), with traffic in it: it is no regular lane, and
+  // says nothing about the scale either way. It used to count as a lane that did not fit, and with one
+  // other lane beside the reference, half the lanes then failed
+  const W = 1280, H = 720, lines = [{ X: -3.66 }, { X: 0, dash: [3.66, 14.63] }, { X: 3.66, dash: [3.66, 14.63] }, { X: 9.56 }];
+  const r = autoCalibrate({ gray: renderRoad({ ...CA, lines }), w: W, h: H, tracks: synthTracks({ ...CA, lanes: [-1.83, 1.83, 6.6] }), laneM: 3.66, cycleM: 14.63, rnd: rng(3) });
+  assert.equal(r.ok, true, JSON.stringify(r.reason) + " " + JSON.stringify(r.checks));
+  assert.ok(r.checks.laneWidths.some((m) => m > 5.5), `the merge lane was seen: ${r.checks.laneWidths}`);
+  const d = roadDist(r.cal, [1.83, 30], [1.83, 70], { ...CA, cx: 640 });
+  assert.ok(Math.abs(d / 40 - 1) < 0.02, `40 m measured as ${d.toFixed(2)} m`);
+});
